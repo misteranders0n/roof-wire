@@ -854,7 +854,8 @@ function panelRoof(){const o=P.outline,st=roofStats();let h=`<div class="folds">
   {const c=countsHTML(),n=P.items.filter(i=>TYPES[i.type]&&!TYPES[i.type].survey).length;if(c)h+=foldOpen("counts","Symbol counts",`${n} symbol${n===1?"":"s"}`)+c+`</div></details>`}
   return h+`</div>`}
 function specHTML(){const S=getSpec(),M=MFR[S.mfr],mt=calcMaterials();const num=(k,label,step="any",unit="")=>`<div class="fld"><label for="sp-${k}">${label}</label><input id="sp-${k}" class="num" type="number" inputmode="decimal" step="${step}" min="0" value="${trim(S[k])}" data-spec="${k}"></div>`;
-  let h=`<div class="sec"><h3>Roof system & materials</h3>
+  const sysSum=`${M.label} · ${S.mil} mil · ${S.deck} deck`;
+  let h=foldOpen("jsys","Roof system",sysSum)+`
   <div class="seg" role="group" aria-label="Manufacturer">${Object.entries(MFR).map(([k,v])=>`<button data-act="mfr" data-v="${k}" class="${S.mfr===k?"on":""}">${v.label}</button>`).join("")}</div>
   <div class="row"><div class="fld"><label for="sp-deck">Deck</label><select id="sp-deck" data-spec="deck">${["steel","wood","concrete"].map(d=>`<option value="${d}" ${S.deck===d?"selected":""}>${d[0].toUpperCase()+d.slice(1)}</option>`).join("")}</select></div>
     <div class="fld"><label for="sp-mil">Membrane</label><select id="sp-mil" data-spec="mil">${[45,60,80].map(v=>`<option value="${v}" ${+S.mil===v?"selected":""}>${v} mil</option>`).join("")}</select></div>
@@ -864,26 +865,27 @@ function specHTML(){const S=getSpec(),M=MFR[S.mfr],mt=calcMaterials();const num=
   <div class="row">${num("perimW","Perimeter sheet width (ft)","1")}${num("parapetHt",'Parapet ht if not set (in)',"1")}${num("waste","Waste %","1")}</div>
   <label class="toggle"><input type="checkbox" id="sp-fastenBase" data-spec="fastenBase" ${S.fastenBase?"checked":""}> Fasten base polyiso layers separately</label>
   <div class="wrapbtns"><button class="btn sm ghost" data-act="specreset">Reset to ${M.label} defaults</button></div>
-  <p class="hint">Insulation fastening defaults to 20 per board (FM 1-150); sheet widths and spacing follow ${M.label}'s published data. Check the job's spec and wind-uplift requirements, which can call for more fasteners in perimeters and corners.</p>`;
+  <p class="hint">Insulation fastening defaults to 20 per board (FM 1-150); sheet widths and spacing follow ${M.label}'s published data. Check the job's spec and wind-uplift requirements, which can call for more fasteners in perimeters and corners.</p></div></details>`;
+  h+=foldOpen("jmat","Materials list",mt.missing?"Trace roof first":`${mt.rows.length} line${mt.rows.length===1?"":"s"}`,false,!!mt.missing);
   if(mt.missing)h+=`<div class="note-warn">${mt.missing}</div>`;
   else h+=`<table class="counts">${mt.rows.map(r=>`<tr><td>${esc(r.item)}<div class="sub">${esc(r.basis)}</div></td><td class="n">${fmtInt(r.qty)} ${r.unit}${r.pack!==""?`<div class="sub">${r.pack} box${r.pack>1?"es":""}</div>`:""}</td></tr>`).join("")}</table>`;
-  h+=`<div class="wrapbtns"><button class="btn" data-act="csv">Save takeoff (.csv)</button></div></div>`;return h}
+  h+=`<div class="wrapbtns"><button class="btn" data-act="csv"${mt.missing?" disabled":""}>Save takeoff (.csv)</button></div></div></details>`;return h}
 function panelJob(){const j=P.job;const f=(id,label,v,ph="")=>`<div class="fld"><label for="job-${id}">${label}</label><input id="job-${id}" data-job="${id}" value="${esc(v)}" placeholder="${esc(ph)}"></div>`;
-  let h=`<div class="sec"><h3>Job info (title block)</h3>${f("name","Job name",j.name,"Smith Apartments — Bldg C")}${f("address","Address",j.address,"123 Main St, Columbia, MO")}<div class="row">${f("client","Client",j.client)}${f("date","Date",j.date)}</div>${f("preparedBy","Prepared by",j.preparedBy)}
-  <div class="fld"><label for="job-notes">General notes (prints on the PDF)</label><textarea id="job-notes" data-job="notes" placeholder="Existing membrane, access, anything the crew should know">${esc(j.notes)}</textarea></div></div>`;
-  h+=`<div class="sec"><h3>Drawing</h3><div class="row"><div class="fld"><label for="job-north">North arrow (degrees clockwise from up)</label><input id="job-north" class="num" type="number" step="15" value="${trim(P.north||0)}" data-field2="north"></div><button class="btn" data-act="north" data-v="-90">−90°</button><button class="btn" data-act="north" data-v="90">+90°</button></div>
+  let h=`<div class="folds">`+foldOpen("jinfo","Job info",j.name?esc(j.name):"No job name",!j.name,!j.name)+`<p class="hint">Prints in the title block of the roof plan PDF.</p>${f("name","Job name",j.name,"Smith Apartments — Bldg C")}${f("address","Address",j.address,"123 Main St, Columbia, MO")}<div class="row">${f("client","Client",j.client)}${f("date","Date",j.date)}</div>${f("preparedBy","Prepared by",j.preparedBy)}
+  <div class="fld"><label for="job-notes">General notes (prints on the PDF)</label><textarea id="job-notes" data-job="notes" placeholder="Existing membrane, access, anything the crew should know">${esc(j.notes)}</textarea></div></div></details>`;
+  h+=foldOpen("jdraw","Drawing",`North ${trim(P.north||0)}°${P.showLabels?" · labels on":""}`)+`<div class="row"><div class="fld"><label for="job-north">North arrow (degrees clockwise from up)</label><input id="job-north" class="num" type="number" step="15" value="${trim(P.north||0)}" data-field2="north"></div><button class="btn" data-act="north" data-v="-90">−90°</button><button class="btn" data-act="north" data-v="90">+90°</button></div>
   <label class="toggle"><input type="checkbox" id="job-labels" ${P.showLabels?"checked":""} data-field2="labels"> Show labels next to symbols</label>
   <label class="toggle"><input type="checkbox" id="job-tags" ${P.showTags!==false?"checked":""} data-field2="tags"> Number symbols in labels (RTU-1, VP-7)</label>
-  <div class="wrapbtns"><button class="btn sm" data-act="renumber">${delArm==="renum"?"Tap again to renumber":"Renumber tags top to bottom"}</button></div><p class="hint">Tags stay put when you move or delete symbols, so they still match notes you've sent. Renumber closes any gaps.</p></div>`;
+  <div class="wrapbtns"><button class="btn sm" data-act="renumber">${delArm==="renum"?"Tap again to renumber":"Renumber tags top to bottom"}</button></div><p class="hint">Tags stay put when you move or delete symbols, so they still match notes you've sent. Renumber closes any gaps.</p></div></details>`;
   h+=specHTML();
   const nL=P.layers?P.layers.length:(P.photo?1:0);
-  h+=`<div class="sec"><h3>Photo${nL>1?`s (${nL} stitched)`:""}</h3><div class="wrapbtns">${P.photo?`<button class="btn primary" data-act="stitch">Stitch another photo</button>`:""}${nL>1?`<button class="btn" data-act="adjustStitch">Adjust stitched photos</button>`:""}${nL>1?`<button class="btn" data-act="unstitch">${delArm==="unstitch"?"Tap again to remove":"Remove last stitched photo"}</button>`:""}<button class="btn" data-act="replacePhoto">${P.photo?"Replace photo":"Add photo"}</button>${P.photo?`<button class="btn danger" data-act="removePhoto">${delArm==="photo"?"Tap again to remove":"Remove photo"}</button>`:""}</div><p class="hint">Stitch adds another overlapping shot of the same roof; your symbols stay put. Replace swaps the whole image, so use one from the same angle and height.</p></div>`;
-  h+=`<div class="sec"><h3>Jobs saved on this device</h3>`;
+  h+=foldOpen("jphoto","Photos",nL>1?`${nL} stitched`:P.photo?"1 photo":"No photo",false,!P.photo)+`<div class="wrapbtns">${P.photo?`<button class="btn primary" data-act="stitch">Stitch another photo</button>`:""}${nL>1?`<button class="btn" data-act="adjustStitch">Adjust stitched photos</button>`:""}${nL>1?`<button class="btn" data-act="unstitch">${delArm==="unstitch"?"Tap again to remove":"Remove last stitched photo"}</button>`:""}<button class="btn" data-act="replacePhoto">${P.photo?"Replace photo":"Add photo"}</button>${P.photo?`<button class="btn danger" data-act="removePhoto">${delArm==="photo"?"Tap again to remove":"Remove photo"}</button>`:""}</div><p class="hint">Stitch adds another overlapping shot of the same roof; your symbols stay put. Replace swaps the whole image, so use one from the same angle and height.</p></div></details>`;
+  h+=foldOpen("jsaved","Saved jobs",!dbOK?"Not saving":`${projectList.length} on this device`,false,!dbOK);
   if(!dbOK)h+=`<div class="note-warn">This view can't save to the device. Save a project file to keep your work.</div>`;
   h+=projectList.length?projectList.map(r=>`<div class="proj ${r.id===P.id?"cur":""}"><div class="meta"><div>${esc(r.name)}</div><small>${new Date(r.updated).toLocaleString()}</small></div>${r.id!==P.id?`<button class="btn" data-act="openProj" data-id="${r.id}">Open</button>`:""}<button class="btn danger" data-act="delProj" data-id="${r.id}">${delArm===r.id?"Confirm":"Delete"}</button></div>`).join(""):`<p class="hint">Nothing saved yet. Jobs save automatically as you work.</p>`;
-  h+=`<div class="wrapbtns"><button class="btn" data-act="newjob">New job from photo</button><button class="btn" data-act="newblank">New blank sketch</button></div></div>`;
-  h+=`<div class="sec"><h3>Move between devices</h3><p class="hint">A project file holds the photo, outline and symbols. Open it on your iPad, phone or office computer.</p><div class="wrapbtns"><button class="btn" data-act="saveFile">Save project file</button><button class="btn" data-act="openFile">Open project file</button></div></div>`;
-  return h}
+  h+=`<div class="wrapbtns"><button class="btn" data-act="newjob">New job from photo</button><button class="btn" data-act="newblank">New blank sketch</button></div></div></details>`;
+  h+=foldOpen("jfile","Move between devices","Project file")+`<p class="hint">A project file holds the photo, outline and symbols. Open it on your iPad, phone or office computer.</p><div class="wrapbtns"><button class="btn" data-act="saveFile">Save project file</button><button class="btn" data-act="openFile">Open project file</button></div></div></details>`;
+  return h+`</div>`}
 function renderAll(){renderStage();renderPanel()}
 
 /* ---------- actions ---------- */
@@ -978,8 +980,8 @@ $("#tabbody").addEventListener("input",e=>{const el=e.target;const once=()=>{if(
   if(el.dataset.tfield){const t=selTaper();if(t){once();t[el.dataset.tfield]=el.value;if(el.dataset.tfield==="name")renderStage();schedSave()}return}
   const it=sel&&P.items.find(i=>i.id===sel);
   if(el.dataset.field&&it){once();if(el.dataset.field==="rot")it.rot=parseFloat(el.value)||0;else it[el.dataset.field]=el.value;renderStage();schedSave();return}
-  if(el.dataset.job){once();P.job[el.dataset.job]=el.value;if(P.sample&&el.dataset.job==="name")delete P.sample;renderChrome();schedSave();return}
-  if(el.dataset.field2==="north"){once();P.north=parseFloat(el.value)||0;schedSave();return}
+  if(el.dataset.job){once();P.job[el.dataset.job]=el.value;if(P.sample&&el.dataset.job==="name")delete P.sample;if(el.dataset.job==="name"){const fs=document.querySelector('.fold[data-fold="jinfo"] .fs');if(fs){fs.textContent=el.value||"No job name";fs.classList.toggle("warn",!el.value)}}renderChrome();schedSave();return}
+  if(el.dataset.field2==="north"){once();P.north=parseFloat(el.value)||0;const fs=document.querySelector('.fold[data-fold="jdraw"] .fs');if(fs)fs.textContent=`North ${trim(P.north)}°${P.showLabels?" · labels on":""}`;schedSave();return}
   if(el.dataset.field2==="labels"){commit();P.showLabels=el.checked;changed();return}
   if(el.dataset.spec){const S=getSpec(),k=el.dataset.spec;once();S[k]=el.type==="checkbox"?el.checked:el.tagName==="SELECT"&&k==="deck"?el.value:parseFloat(el.value);if(el.type!=="checkbox"&&el.tagName!=="SELECT"&&isNaN(S[k]))return;rememberSpec();schedSave();
     clearTimeout(window._spT);window._spT=setTimeout(()=>{if(tab==="job")renderPanel()},el.tagName==="SELECT"||el.type==="checkbox"?0:600);return}
