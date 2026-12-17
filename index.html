@@ -103,6 +103,12 @@ button{cursor:pointer}
 .trow small{color:var(--muted);font-size:11.5px;display:block}
 .trow .n{font-family:var(--f-mono);font-size:13px;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .trow .n.warn{color:var(--warn)}
+.trows button.trow{width:100%;text-align:left;font:inherit;color:inherit;background:transparent;border:0;border-top:1px solid var(--line);cursor:pointer;min-height:44px}
+.trows button.trow:first-child{border-top:0}
+.trows button.trow:hover{background:var(--hi-soft)}
+.trows button.trow.on{background:var(--hi-soft);box-shadow:inset 4px 0 0 var(--hi)}
+.trows .trow.tot{background:transparent;font-weight:600}
+.roofsum{margin:8px 0 4px;font-size:12.5px;color:var(--muted)}
 .tabbar{display:flex;gap:6px;flex-wrap:wrap}
 .symq{position:relative}
 .symq input{padding-left:34px!important}
@@ -675,6 +681,38 @@ function sampleProject(){
   return p;
 }
 
+/* ---------- roof areas: one job can hold several roofs (Roof A, Roof B, ...) ---------- */
+function roofName(i){let s="";let n=i+1;while(n>0){const m=(n-1)%26;s="ABCDEFGHIJKLMNOPQRSTUVWXYZ"[m]+s;n=Math.floor((n-1)/26)}return "Roof "+s}
+function nextRoofName(p){const used=new Set(p.roofs.map(r=>r.name));for(let i=0;;i++){const n=roofName(i);if(!used.has(n))return n}}
+function initRoofs(p){
+  if(!Array.isArray(p.roofs)||!p.roofs.length){const d=Object.getOwnPropertyDescriptor(p,"outline");const old=d&&"value" in d?d.value:null;
+    p.roofs=[{id:uid(),name:"Roof A",pts:(old&&old.pts)||[],closed:!!(old&&old.closed),edges:(old&&old.edges)||[]}]}
+  p.roofs.forEach((r,i)=>{r.id=r.id||uid();r.name=String(r.name||"").trim()||roofName(i);r.pts=r.pts||[];r.edges=r.edges||[];r.closed=!!r.closed});
+  if(!p.roofs.some(r=>r.id===p.ar))p.ar=p.roofs[0].id;
+  delete p.outline;
+  /* P.outline always means the roof being worked on. It isn't saved; P.roofs is. */
+  Object.defineProperty(p,"outline",{configurable:true,enumerable:false,
+    get(){return p.roofs.find(r=>r.id===p.ar)||p.roofs[0]},
+    set(v){const r=p.roofs.find(r=>r.id===p.ar)||p.roofs[0];r.pts=(v&&v.pts)||[];r.closed=!!(v&&v.closed);r.edges=(v&&v.edges)||[]}});
+  const first=p.roofs[0].id;(p.profiles||[]).forEach(pr=>{pr.edges=(pr.edges||[]).map(e=>typeof e==="number"?`${first}:${e}`:String(e))});
+  return p}
+const closedRoofs=()=>P.roofs.filter(r=>r.closed&&r.pts.length>=3);
+const multiRoof=()=>P.roofs.filter(r=>r.pts.length).length>1;
+const roofById=id=>P.roofs.find(r=>r.id===id);
+/* drop roofs with no corners, except the one named; there is always at least one roof */
+function pruneRoofs(keep){const k=P.roofs.filter(r=>r.pts.length||r.id===keep);P.roofs=k.length?k:[P.roofs[0]];if(!roofById(P.ar))P.ar=P.roofs[0].id}
+function setActiveRoof(id){if(!roofById(id))return;P.ar=id;pruneRoofs(id);selE=null}
+function startNewRoof(){const cur=P.outline;if(!cur.pts.length)return cur;const r={id:uid(),name:nextRoofName(P),pts:[],closed:false,edges:[]};P.roofs.push(r);P.ar=r.id;selE=null;return r}
+function deleteRoof(id){const r=roofById(id);if(!r)return;(P.profiles||[]).forEach(pr=>{pr.edges=(pr.edges||[]).filter(e=>!String(e).startsWith(r.id+":"))});
+  if(P.roofs.length<2){r.pts=[];r.closed=false;r.edges=[];return}
+  const i=P.roofs.indexOf(r);P.roofs.splice(i,1);if(P.ar===id)P.ar=(P.roofs[Math.max(0,i-1)]||P.roofs[0]).id;selE=null}
+/* edge links for edge metal profiles are "roofId:edgeIndex" */
+const eref=(i,r=P.outline)=>`${r.id}:${i}`;
+function prRefs(pr){return (pr.edges||[]).map(s=>{const [id,ii]=String(s).split(":"),r=roofById(id),i=+ii;return r&&r.closed&&i>=0&&i<r.pts.length?{r,i,s:String(s)}:null}).filter(Boolean)}
+function edgeListTxt(refs){if(!refs.length)return "";const by=new Map();refs.forEach(x=>{if(!by.has(x.r))by.set(x.r,[]);by.get(x.r).push(x.i+1)});
+  const multi=multiRoof();return [...by.entries()].sort((a,b)=>P.roofs.indexOf(a[0])-P.roofs.indexOf(b[0])).map(([r,l])=>{l.sort((a,b)=>a-b);const all=l.length===r.pts.length&&l.length>2;
+    return `${multi?r.name+" ":""}${all?`all ${l.length} edges`:`edge${l.length>1?"s":""} ${l.join(", ")}`}`}).join("; ")}
+
 /* ---------- storage (IndexedDB on this device) ---------- */
 let dbp=null;
 function db(){ if(!dbp)dbp=new Promise((res,rej)=>{try{const r=indexedDB.open("roofwire",1);r.onupgradeneeded=()=>r.result.createObjectStore("projects",{keyPath:"id"});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)}catch(e){rej(e)}});return dbp}
@@ -690,7 +728,7 @@ async function refreshList(){try{const all=await dbDo("getAll");projectList=all.
 /* ---------- undo ---------- */
 function snap(){const {photo,media,...r}=P;return JSON.stringify(r)}
 function commit(){undoS.push(snap());if(undoS.length>100)undoS.shift();redoS=[];updUndo()}
-function restore(s){const o=JSON.parse(s);P={...o,photo:P.photo,media:P.media};P.profiles=P.profiles||[];setTimeout(()=>{if(!$("#metalDlg").hidden)mAll()},0);if(selE!==null&&selE>=P.outline.pts.length)selE=null;P.tapers=P.tapers||[];if(sel&&!P.items.find(i=>i.id===sel))sel=null;if(selT&&!P.tapers.find(t=>t.id===selT))selT=null;P.gas=P.gas||[];if(selG&&!P.gas.find(g=>g.id===selG))selG=null;renderAll();schedSave()}
+function restore(s){const o=JSON.parse(s);P={...o,photo:P.photo,media:P.media};P.profiles=P.profiles||[];initRoofs(P);setTimeout(()=>{if(!$("#metalDlg").hidden)mAll()},0);if(selE!==null&&selE>=P.outline.pts.length)selE=null;P.tapers=P.tapers||[];if(sel&&!P.items.find(i=>i.id===sel))sel=null;if(selT&&!P.tapers.find(t=>t.id===selT))selT=null;P.gas=P.gas||[];if(selG&&!P.gas.find(g=>g.id===selG))selG=null;renderAll();schedSave()}
 function undo(){if(!undoS.length)return;redoS.push(snap());restore(undoS.pop());updUndo()}
 function redo(){if(!redoS.length)return;undoS.push(snap());restore(redoS.pop());updUndo()}
 function updUndo(){$("#bUndo").disabled=!undoS.length;$("#bRedo").disabled=!redoS.length}
@@ -700,7 +738,7 @@ function changed(){renderStage();schedSave();if(tab==="roof"||tab==="takeoff")re
 function openProject(p){
   Object.values(p.customTypes||{}).forEach(d=>{if(!TYPES[d.key])regType(d)});
   P=p;sel=null;armed=null;mode="select";undoS=[];redoS=[];scaleDraft={p1:null,p2:null};
-  P.outline=P.outline||{pts:[],closed:false};P.items=P.items||[];P.tapers=P.tapers||[];selT=null;P.gas=P.gas||[];selG=null;selE=null;meas=null;P.media=P.media||{};P.profiles=P.profiles||[];
+  P.profiles=P.profiles||[];initRoofs(P);P.items=P.items||[];P.tapers=P.tapers||[];selT=null;P.gas=P.gas||[];selG=null;selE=null;meas=null;P.media=P.media||{};P.profiles=P.profiles||[];
   ensureTags();{const used=new Set(P.items.flatMap(i=>i.pics||[]));for(const k in P.media)if(!used.has(k))delete P.media[k]}
   const ph=$("#photo");
   if(P.photo){ph.setAttribute("href",P.photo.src);ph.setAttribute("width",P.canvas.w);ph.setAttribute("height",P.canvas.h)}else ph.removeAttribute("href");
@@ -716,7 +754,7 @@ function loadImageFile(file,maxPx=2400,q=.85){return new Promise((res,rej)=>{con
 const stage=$("#stage"), world=$("#world"), ov=$("#ov");
 function stageSize(){const r=stage.getBoundingClientRect();return {w:r.width,h:r.height,l:r.left,t:r.top}}
 function fit(){const s=stageSize();if(!s.w||!P)return;let b={x:0,y:0,w:P.canvas.w,h:P.canvas.h};
-  if(P.outline.pts.length>2){const xs=P.outline.pts.map(p=>p.x),ys=P.outline.pts.map(p=>p.y);const pad=60;b={x:Math.min(...xs)-pad,y:Math.min(...ys)-pad,w:Math.max(...xs)-Math.min(...xs)+pad*2,h:Math.max(...ys)-Math.min(...ys)+pad*2}}
+  const RP=P.roofs.filter(r=>r.pts.length>2).flatMap(r=>r.pts);if(RP.length){const xs=RP.map(p=>p.x),ys=RP.map(p=>p.y);const pad=60;b={x:Math.min(...xs)-pad,y:Math.min(...ys)-pad,w:Math.max(...xs)-Math.min(...xs)+pad*2,h:Math.max(...ys)-Math.min(...ys)+pad*2}}
   const z=Math.min(s.w/b.w,s.h/b.h)*.96;view={z,tx:(s.w-b.w*z)/2-b.x*z,ty:(s.h-b.h*z)/2-b.y*z};autoFit=true;renderStage()}
 function zoomAt(f,sx,sy){autoFit=false;const z2=Math.max(.05,Math.min(40,view.z*f));const k=z2/view.z;view.tx=sx-(sx-view.tx)*k;view.ty=sy-(sy-view.ty)*k;view.z=z2;renderStage()}
 function toImg(cx,cy){const s=stageSize();return {x:(cx-s.l-view.tx)/view.z,y:(cy-s.t-view.ty)/view.z}}
@@ -724,7 +762,7 @@ function toImg(cx,cy){const s=stageSize();return {x:(cx-s.l-view.tx)/view.z,y:(c
 /* ---------- geometry ---------- */
 function area(pts){let a=0;for(let i=0;i<pts.length;i++){const p=pts[i],q=pts[(i+1)%pts.length];a+=p.x*q.y-q.x*p.y}return Math.abs(a)/2}
 function centroid(pts){let x=0,y=0;pts.forEach(p=>{x+=p.x;y+=p.y});return {x:x/pts.length,y:y/pts.length}}
-function roofStats(){const o=P.outline,n=o.pts.length;if(!o.closed||n<3)return null;const f=fpp();let per=0;
+function roofStats(o=P.outline){const n=o.pts.length;if(!o.closed||n<3)return null;const f=fpp();let per=0;
   for(let i=0;i<n;i++){const p=o.pts[i],q=o.pts[(i+1)%n];per+=Math.hypot(q.x-p.x,q.y-p.y)}const a=area(o.pts)*f*f;return {area:a,squares:a/100,per:per*f,edges:n}}
 const PINK="#ff4fa3", DRAIN=new Set(["rd","od","sc","ch","ds"]);
 const TTYPES=["Cricket","Saddle","Tapered field","Other"], TSLOPES=["1/8","1/4","3/8","1/2"];
@@ -735,11 +773,11 @@ function taperTag(t){const i=closedTapers().indexOf(t);return i>=0?`T${i+1}`:"Ne
 function tStats(t){const f=fpp(),n=t.pts.length,ne=t.closed?n:n-1,edges=[];let per=0;for(let i=0;i<ne;i++){const a=t.pts[i],b=t.pts[(i+1)%n];const L=Math.hypot(b.x-a.x,b.y-a.y)*f;edges.push(L);per+=L}
   return {area:t.closed&&n>=3?area(t.pts)*f*f:0,per,edges}}
 function projSeg(p,a,b){const dx=b.x-a.x,dy=b.y-a.y,L=dx*dx+dy*dy||1;let t=((p.x-a.x)*dx+(p.y-a.y)*dy)/L;t=Math.max(0,Math.min(1,t));return {x:a.x+t*dx,y:a.y+t*dy}}
-function snapPt(p,skip){const z=view.z;let best=null,bd=11/z;const cand=[...P.outline.pts];
+function snapPt(p,skip){const z=view.z;let best=null,bd=11/z;const cand=P.roofs.flatMap(r=>r.pts);
   P.tapers.forEach(t=>t.pts.forEach((q,i)=>{if(!(skip&&skip.t===t&&skip.i===i))cand.push(q)}));P.items.forEach(it=>{if(mode==="gas"||mode==="walk"||mode==="measure"||DRAIN.has(it.type))cand.push(it)});(P.gas||[]).forEach(g=>g.pts.forEach((q,i)=>{if(!(skip&&skip.g===g&&skip.i===i))cand.push(q)}));
   for(const q of cand){const d=Math.hypot(q.x-p.x,q.y-p.y);if(d<bd){bd=d;best={x:q.x,y:q.y,snap:1}}}if(best)return best;
   const segs=[];const add=(pts,closed)=>{for(let i=0;i<pts.length-(closed?0:1);i++)segs.push([pts[i],pts[(i+1)%pts.length]])};
-  if(P.outline.pts.length>1)add(P.outline.pts,P.outline.closed);P.tapers.forEach(t=>{if(t.closed&&!(skip&&skip.t===t))add(t.pts,true)});
+  P.roofs.forEach(r=>{if(r.pts.length>1)add(r.pts,r.closed)});P.tapers.forEach(t=>{if(t.closed&&!(skip&&skip.t===t))add(t.pts,true)});
   let bd2=8/z;for(const [a,b] of segs){const q=projSeg(p,a,b);const d=Math.hypot(q.x-p.x,q.y-p.y);if(d<bd2){bd2=d;best={x:q.x,y:q.y,snap:1}}}
   return best||{x:p.x,y:p.y}}
 function drainList(){return P.items.filter(i=>DRAIN.has(i.type)).sort((a,b)=>TYPE_ORDER.indexOf(a.type)-TYPE_ORDER.indexOf(b.type)||(a.n||0)-(b.n||0)).map(it=>({it,tag:tagOf(it)}))}
@@ -755,12 +793,23 @@ function gasInfo(g){const f=fpp(),pts=g.pts,n=pts.length;if(n<2)return {len:0,bl
   const end=pts[n-1],lb=blocks[blocks.length-1];if(!lb||Math.hypot(end.x-lb.x,end.y-lb.y)*f>1)blocks.push({...end});
   return {len:acc*f,blocks,longest}}
 function finishGas(g){g.done=true;clearSel();selG=g.id;changed();renderPanel();if(g.kind==="walk"){const wi=walkInfo(g);toast(`${runTag(g)} drawn: ${fmtInt(wi.len)} lf run, ${wi.pads.length} pads. Tap to start another run, or Esc when done.`);return}const gi=gasInfo(g);toast(`${gasTag(g)} drawn: ${fmtInt(gi.len)} lf, ${gi.blocks.length} support blocks. Tap to start another line, or Esc when done.`)}
-const edgeOf=i=>((P.outline.edges||[])[i])||{};
+const edgeOf=(i,o=P.outline)=>((o.edges||[])[i])||{};
 function setEdge(i,patch){const o=P.outline;o.edges=o.edges||[];o.edges[i]={...(o.edges[i]||{}),...patch}}
-function edgeLen(i){const p=P.outline.pts,a=p[i],b=p[(i+1)%p.length];return Math.hypot(b.x-a.x,b.y-a.y)*fpp()}
-function edgeTotals(){const o=P.outline,tot={parapet:0,metal:0,wall:0,none:0},hts={};if(!o.closed||o.pts.length<3)return null;
-  for(let i=0;i<o.pts.length;i++){const e=edgeOf(i),L=edgeLen(i),k=ETYPES[e.type]?e.type:"none";tot[k]+=L;if(k!=="none"&&+e.ht>0)(hts[k]=hts[k]||[]).push({L,ht:+e.ht})}
+function edgeLen(i,o=P.outline){const p=o.pts,a=p[i],b=p[(i+1)%p.length];return Math.hypot(b.x-a.x,b.y-a.y)*fpp()}
+function edgeTotals(o=P.outline){const tot={parapet:0,metal:0,wall:0,none:0},hts={};if(!o.closed||o.pts.length<3)return null;
+  for(let i=0;i<o.pts.length;i++){const e=edgeOf(i,o),L=edgeLen(i,o),k=ETYPES[e.type]?e.type:"none";tot[k]+=L;if(k!=="none"&&+e.ht>0)(hts[k]=hts[k]||[]).push({L,ht:+e.ht})}
   const flash=k=>(hts[k]||[]).reduce((a,x)=>a+x.L*(x.ht+6)/12,0);return {tot,hts,flash}}
+/* totals for every closed roof on the job */
+function jobStats(){const rs=closedRoofs();if(!rs.length)return null;const list=rs.map(r=>({r,...roofStats(r)}));const a=list.reduce((t,x)=>t+x.area,0);
+  return {area:a,squares:a/100,per:list.reduce((t,x)=>t+x.per,0),edges:list.reduce((t,x)=>t+x.edges,0),roofs:list}}
+function jobEdgeTotals(){const ets=closedRoofs().map(r=>edgeTotals(r));if(!ets.length)return null;const tot={parapet:0,metal:0,wall:0,none:0},hts={};
+  ets.forEach(et=>{for(const k in tot)tot[k]+=et.tot[k];for(const k in et.hts)(hts[k]=hts[k]||[]).push(...et.hts[k])});
+  const flash=k=>(hts[k]||[]).reduce((a,x)=>a+x.L*(x.ht+6)/12,0);return {tot,hts,flash}}
+/* snap a traced corner to the corners and edges of the other roofs, so roofs that touch share an edge */
+function snapRoof(p,skip){const z=view.z;let best=null,bd=12/z;const others=P.roofs.filter(r=>r!==skip&&r.pts.length);
+  for(const r of others)for(const q of r.pts){const d=Math.hypot(q.x-p.x,q.y-p.y);if(d<bd){bd=d;best={x:q.x,y:q.y,snap:1}}}if(best)return best;
+  let bd2=8/z;for(const r of others){const n=r.pts.length,ne=r.closed?n:n-1;for(let i=0;i<ne;i++){const q=projSeg(p,r.pts[i],r.pts[(i+1)%n]);const d=Math.hypot(q.x-p.x,q.y-p.y);if(d<bd2){bd2=d;best={x:q.x,y:q.y,snap:1}}}}
+  return best||{x:p.x,y:p.y}}
 const WALKC="#cbd5e1";
 const doneWalks=()=>(P.gas||[]).filter(g=>g.done&&g.pts.length>=2&&g.kind==="walk");
 const runMode=g=>g.kind==="walk"?"walk":"gas";
@@ -771,6 +820,7 @@ function walkInfo(g){const f=fpp(),pts=g.pts,n=pts.length,pad=Math.max(6,+g.pad|
   for(let k=0;k<cnt;k++){const dpx=(pad/2+k*(pad+gap))/12/f;const sg=segs.find(q=>dpx<=q.s+q.l+1e-6)||segs[segs.length-1];if(!sg)break;const t=sg.l?Math.min(1,(dpx-sg.s)/sg.l):0;
     pads.push({x:sg.a.x+(sg.b.x-sg.a.x)*t,y:sg.a.y+(sg.b.y-sg.a.y)*t,a:Math.atan2(sg.b.y-sg.a.y,sg.b.x-sg.a.x)})}
   return {len:L*f,pads,longest}}
+function closedToast(){const o=P.outline,st=roofStats();if(!st)return;toast(`${multiRoof()?o.name:"Outline"} closed: ${fmtInt(st.area)} sf. To measure another roof, press Trace and tap its first corner.`)}
 function closeDraft(d){d.closed=true;clearSel();selT=d.id;changed();renderPanel();toast(`${taperTag(d)} closed: ${fmtInt(tStats(d).area)} sf. Tap to start the next area, or Esc when done.`)}
 function edgeLabelsSvg(pts,closed,col,z){let h="";const n=pts.length,ne=closed?n:n-1,c=centroid(pts);
   for(let i=0;i<ne;i++){const a=pts[i],b=pts[(i+1)%n];const L=Math.hypot(b.x-a.x,b.y-a.y);if(L*z<34)continue;
@@ -787,7 +837,12 @@ function renderStage(){ if(!P)return;
   $("#photo").style.display=(P.photo&&showPhoto)?"":"none";
   let h="";
   if(!P.photo||!showPhoto){const step=10/fpp();if(step*z>6){for(let x=0;x<=P.canvas.w;x+=step)h+=`<line x1="${x}" y1="0" x2="${x}" y2="${P.canvas.h}" stroke="#3a454f" stroke-width="1" vector-effect="non-scaling-stroke"/>`;for(let y=0;y<=P.canvas.h;y+=step)h+=`<line x1="0" y1="${y}" x2="${P.canvas.w}" y2="${y}" stroke="#3a454f" stroke-width="1" vector-effect="non-scaling-stroke"/>`}}
-  const o=P.outline,pts=o.pts,fs=11/z;
+  const o=P.outline,pts=o.pts,fs=11/z,MR=multiRoof();
+  for(const r of P.roofs){if(r===o||!r.pts.length)continue;const ps=r.pts.map(p=>`${p.x},${p.y}`).join(" "),tap=mode==="select"&&!armed;
+    if(r.closed){h+=`<polygon ${tap?`data-roof="${r.id}" style="cursor:pointer"`:`pointer-events="none"`} points="${ps}" fill="${OUTLINE_C}" fill-opacity=".04" stroke="#000" stroke-opacity=".5" stroke-width="4" vector-effect="non-scaling-stroke"/><polygon points="${ps}" fill="none" stroke="${OUTLINE_C}" stroke-opacity=".6" stroke-width="1.6" vector-effect="non-scaling-stroke" pointer-events="none"/>`;
+      const n=r.pts.length;for(let i=0;i<n;i++){const et=ETYPES[edgeOf(i,r).type];if(!et)continue;const a=r.pts[i],b=r.pts[(i+1)%n];h+=`<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${et.c}" stroke-opacity=".75" stroke-width="3" ${et.dash?`stroke-dasharray="7 4"`:""} vector-effect="non-scaling-stroke" pointer-events="none"/>`}}
+    else h+=`<polyline points="${ps}" fill="none" stroke="${OUTLINE_C}" stroke-opacity=".6" stroke-width="1.6" stroke-dasharray="6 4" vector-effect="non-scaling-stroke" pointer-events="none"/>`;
+    if(P.showLabels)h+=edgeLabelsSvg(r.pts,r.closed,"#fef3c7",z)}
   if(pts.length){const ps=pts.map(p=>`${p.x},${p.y}`).join(" ");
     if(o.closed)h+=`<polygon points="${ps}" fill="${OUTLINE_C}" fill-opacity=".07" stroke="#000" stroke-opacity=".6" stroke-width="5" vector-effect="non-scaling-stroke"/><polygon points="${ps}" fill="none" stroke="${OUTLINE_C}" stroke-width="2.2" vector-effect="non-scaling-stroke"/>`;
     else{let ps2=ps;if(mode==="outline"&&hover)ps2+=` ${hover.x},${hover.y}`;h+=`<polyline points="${ps2}" fill="none" stroke="#000" stroke-opacity=".6" stroke-width="5" vector-effect="non-scaling-stroke"/><polyline points="${ps2}" fill="none" stroke="${OUTLINE_C}" stroke-width="2.2" stroke-dasharray="${mode==="outline"?"6 4":"0"}" vector-effect="non-scaling-stroke"/>`}
@@ -803,6 +858,8 @@ function renderStage(){ if(!P)return;
         if(et)h+=`<line ${L} stroke="#000" stroke-opacity=".6" stroke-width="7" vector-effect="non-scaling-stroke" pointer-events="none"/><line ${L} stroke="${et.c}" stroke-width="4" ${et.dash?`stroke-dasharray="7 4"`:""} vector-effect="non-scaling-stroke" pointer-events="none"/>`;
         if(hit)h+=`<line data-e="${i}" ${L} stroke="transparent" stroke-width="16" vector-effect="non-scaling-stroke" style="cursor:pointer"/>`}}
   }
+  if(MR)for(const r of P.roofs){if(!r.closed||r.pts.length<3)continue;const c=centroid(r.pts),on=r===o;
+    h+=`<text x="${c.x}" y="${c.y}" text-anchor="middle" dominant-baseline="middle" font-family="IBM Plex Mono,monospace" font-weight="600" font-size="${(on?13:12)/z}" fill="${on?"#fff":"#fef3c7"}" stroke="#000" stroke-width="${3.5/z}" paint-order="stroke" pointer-events="none">${esc(r.name)} · ${fmtInt(roofStats(r).area)} sf</text>`}
   for(const t of P.tapers){if(!t.pts.length)continue;const ps=t.pts.map(p=>`${p.x},${p.y}`).join(" "),on=t.id===selT;
     if(t.closed)h+=`<polygon data-t="${t.id}" points="${ps}" fill="${PINK}" fill-opacity="${on?.32:.18}" stroke="#000" stroke-opacity=".55" stroke-width="5" vector-effect="non-scaling-stroke" style="cursor:pointer"/><polygon points="${ps}" fill="none" stroke="${PINK}" stroke-width="${on?3:2.2}" vector-effect="non-scaling-stroke" pointer-events="none"/>`;
     else{let ps2=ps;if(mode==="taper"&&hover)ps2+=` ${hover.x},${hover.y}`;h+=`<polyline points="${ps2}" fill="none" stroke="#000" stroke-opacity=".55" stroke-width="5" vector-effect="non-scaling-stroke" pointer-events="none"/><polyline points="${ps2}" fill="none" stroke="${PINK}" stroke-width="2.2" stroke-dasharray="6 4" vector-effect="non-scaling-stroke" pointer-events="none"/>`}
@@ -832,6 +889,7 @@ function renderStage(){ if(!P)return;
   for(const g of P.gas){const show=(mode==="select"&&g.id===selG)||(mode===runMode(g)&&!g.done);if(!show)continue;
     g.pts.forEach((p,i)=>{const last=!g.done&&i===g.pts.length-1&&g.pts.length>=2;h+=`<circle data-gv="${g.id}:${i}" cx="${p.x}" cy="${p.y}" r="${(last?8:6)/z}" fill="${last?"#fff":g.kind==="walk"?WALKC:GASC}" stroke="#000" stroke-width="1.5" vector-effect="non-scaling-stroke" style="cursor:move"/>`})}
   if((mode==="gas"||mode==="walk"||mode==="measure")&&hover&&hover.snap)h+=`<circle cx="${hover.x}" cy="${hover.y}" r="${11/z}" fill="none" stroke="#fff" stroke-width="1.5" vector-effect="non-scaling-stroke" pointer-events="none"/>`;
+  if(mode==="outline"&&hover&&hover.snap)h+=`<circle cx="${hover.x}" cy="${hover.y}" r="${11/z}" fill="none" stroke="#fff" stroke-width="1.5" vector-effect="non-scaling-stroke" pointer-events="none"/>`;
   if(mode==="taper"&&hover&&hover.snap)h+=`<circle cx="${hover.x}" cy="${hover.y}" r="${11/z}" fill="none" stroke="#fff" stroke-width="1.5" vector-effect="non-scaling-stroke" pointer-events="none"/>`;
   if(pts.length&&(mode==="outline"||(mode==="select"&&tab==="roof"))){pts.forEach((p,i)=>{h+=`<circle data-v="${i}" cx="${p.x}" cy="${p.y}" r="${(i===0&&!o.closed&&mode==="outline"?8:6)/z}" fill="${i===0&&!o.closed?"#fff":OUTLINE_C}" stroke="#000" stroke-width="1.5" vector-effect="non-scaling-stroke" style="cursor:move"/>`})}
   if(mode==="scale"){const {p1,p2}=scaleDraft;const q=p2||(p1&&hover);
@@ -857,11 +915,11 @@ function itemSvg(it,z){const t=TYPES[it.type],col=STATUS[it.status].c,min=7/z,da
   if((it.pics||[]).length){const bx=it.x+ext*.75,by=it.y-ext*.75-4/z;lab+=`<g pointer-events="none"><rect x="${bx-5.5/z}" y="${by-4/z}" width="${11/z}" height="${8/z}" rx="${1.5/z}" fill="#111" stroke="#fff" stroke-width="1" vector-effect="non-scaling-stroke"/><circle cx="${bx}" cy="${by}" r="${2.2/z}" fill="none" stroke="#fff" stroke-width="1" vector-effect="non-scaling-stroke"/></g>`}
   return `<g data-id="${it.id}" style="cursor:${mode==="select"&&!armed?"grab":"crosshair"}">${g}</g>${lab}`}
 
-function jobSteps(){const o=P.outline,et=edgeTotals(),left=et?et.tot.none:0;
+function jobSteps(){const et=jobEdgeTotals(),left=et?et.tot.none:0,nc=closedRoofs().length;
   const S=[
-    {k:"photo",l:"Photo",done:!!P.photo||o.pts.length>0},
+    {k:"photo",l:"Photo",done:!!P.photo||P.roofs.some(r=>r.pts.length)},
     {k:"scale",l:"Scale",done:!!P.scale.set},
-    {k:"outline",l:"Outline",done:!!(o.closed&&o.pts.length>=3)},
+    {k:"outline",l:nc>1?`Outline: ${nc} roofs`:"Outline",done:nc>0},
     {k:"edges",l:et&&left>=.5?`Edges: ${fmtInt(left)} lf left`:"Edges",done:!!et&&left<.5,warn:!!et&&left>=.5,off:!et},
     {k:"symbols",l:"Symbols",done:P.items.length>0},
     {k:"takeoff",l:"Takeoff",done:false}];
@@ -874,12 +932,14 @@ function goStep(k){
   if(k==="edges"){firstUntypedEdge();return}
   if(k==="symbols"){tab="symbols";if(mode!=="select")setMode("select");else renderAll();return}
   if(k==="takeoff"){tab="takeoff";renderAll()}}
-function firstUntypedEdge(){const o=P.outline,n=o.pts.length;if(!o.closed||n<3)return;let i=0;for(;i<n;i++){const e=edgeOf(i);if(!ETYPES[e.type])break}if(i>=n)i=0;clearSel();selE=i;tab="item";if(mode!=="select")setMode("select");else renderAll()}
-function isEmptyJob(){return !P.sample&&!P.photo&&!P.outline.pts.length&&!P.items.length&&!(P.tapers||[]).length&&!(P.gas||[]).length}
+function firstUntypedEdge(){const rs=[P.outline,...P.roofs.filter(r=>r!==P.outline)].filter(r=>r.closed&&r.pts.length>=3);if(!rs.length)return;
+  let hit=null;for(const r of rs){const n=r.pts.length;for(let k=0;k<n;k++){if(!ETYPES[edgeOf(k,r).type]){hit={r,i:k};break}}if(hit)break}
+  if(!hit)hit={r:rs[0],i:0};if(hit.r!==P.outline)setActiveRoof(hit.r.id);const i=hit.i;clearSel();selE=i;tab="item";if(mode!=="select")setMode("select");else renderAll()}
+function isEmptyJob(){return !P.sample&&!P.photo&&!P.roofs.some(r=>r.pts.length)&&!P.items.length&&!(P.tapers||[]).length&&!(P.gas||[]).length}
 function renderChrome(){
   const pill=$("#pill");let t="";
   if(armed){const ty=TYPES[armed.type];t=`<b>Placing</b>${esc(ty.name)} ${esc(sizeLabel(armed.type,armed.w,armed.h))} · tap the roof to drop it, Esc when done`}
-  else if(mode==="outline")t=P.outline.closed?`<b>Trace roof</b>Outline closed. Drag corners in Select mode`:`<b>Trace roof</b>Tap each corner. Tap the first corner (white) to close`;
+  else if(mode==="outline")t=P.outline.closed?`<b>Trace roof</b>${esc(P.outline.name)} is closed. Tap the first corner of the next roof to start it`:`<b>Trace ${multiRoof()||P.roofs.length>1?esc(P.outline.name):"roof"}</b>Tap each corner. Tap the first corner (white) to close`;
   else if(mode==="scale")t=!scaleDraft.p1?`<b>Set scale</b>Tap the first end of a known length`:!scaleDraft.p2?`<b>Set scale</b>Tap the other end`:`<b>Set scale</b>Enter the real length in the Roof tab`;
   else if(mode==="measure")t=!meas?`<b>Tape measure</b>Tap two points, or drag between them`:!meas.b?`<b>Tape measure</b>Tap the other end`:`<b>Tape measure</b>${ftIn(Math.hypot(meas.b.x-meas.a.x,meas.b.y-meas.a.y)*fpp()*12)} · tap to measure again · Esc when done`;
   else if(mode==="walk"){const d=draftG();t=!d?`<b>Walkway</b>Tap where the pad run starts (e.g. at the hatch)`:d.pts.length<2?`<b>Walkway</b>Tap each turn along the path`:`<b>Walkway</b>Tap each turn · tap the last point (white) to finish · Esc when done`}
@@ -948,10 +1008,10 @@ function panelGas(){const g=selGas(),gi=gasInfo(g);
   <div class="wrapbtns"><button class="btn danger" data-act="gdel">Delete line</button><button class="btn ghost" data-act="deselect">Done</button></div></div>`}
 function picsHTML(it){const ms=P.media||{};return `<div class="sec"><h3>Close-up photos</h3><div class="pics">${(it.pics||[]).filter(id=>ms[id]).map(id=>`<div class="pic"><img src="${ms[id]}" data-act="viewpic" data-id="${id}" alt="Close-up of ${esc(tagOf(it))}"><button class="rmpic" data-act="rmpic" data-id="${id}" aria-label="Remove photo" title="Remove photo">×</button></div>`).join("")}<button class="addpic" data-act="addpic">+ Add photo</button></div><p class="hint">Photos print on photo pages keyed to ${esc(tagOf(it))}.</p></div>`}
 function panelEdge(){const o=P.outline,n=o.pts.length,i=selE,e=edgeOf(i),L=edgeLen(i);
-  return `<div class="card"><div class="title"><strong>Edge ${i+1} of ${n}</strong><span class="code">${ftIn(L*12)}</span></div>
+  return `<div class="card"><div class="title"><strong>${multiRoof()?esc(o.name)+" · ":""}Edge ${i+1} of ${n}</strong><span class="code">${ftIn(L*12)}</span></div>
   <div class="sec"><h3>Edge type</h3><div class="chips">${Object.entries(ETYPES).map(([k,v])=>`<button class="chip ${e.type===k?"on":""}" data-act="etype" data-v="${k}"><span class="swatch" style="background:${v.c}"></span>${v.label}</button>`).join("")}<button class="chip ${!ETYPES[e.type]?"on":""}" data-act="etype" data-v="">Not set</button></div></div>
   ${e.type==="parapet"||e.type==="wall"?`<div class="fld"><label for="e-ht">${e.type==="parapet"?"Parapet height above roof (in)":"Flashing height up the wall (in)"}</label><input id="e-ht" class="num" type="number" inputmode="decimal" min="0" step="1" value="${esc(e.ht||"")}" placeholder="e.g. 24" data-efield="ht"></div>`:""}
-  <div class="fld"><label for="e-prof">Edge metal profile</label><select id="e-prof" data-eprof="1"><option value="">None</option>${(P.profiles||[]).map(pr=>`<option value="${pr.id}" ${(pr.edges||[]).includes(i)?"selected":""}>${esc(pr.name||"Untitled profile")}</option>`).join("")}</select></div>
+  <div class="fld"><label for="e-prof">Edge metal profile</label><select id="e-prof" data-eprof="1"><option value="">None</option>${(P.profiles||[]).map(pr=>`<option value="${pr.id}" ${(pr.edges||[]).includes(eref(i))?"selected":""}>${esc(pr.name||"Untitled profile")}</option>`).join("")}</select></div>
   <div class="fld"><label for="e-note">Note</label><input id="e-note" data-efield="note" value="${esc(e.note||"")}" placeholder="e.g. Coping loose at corner"></div>
   <div class="wrapbtns"><button class="btn" data-act="enav" data-v="-1">‹ Previous edge</button><button class="btn primary" data-act="enav" data-v="1">Next edge ›</button><button class="btn ghost" data-act="deselect">Done</button></div>
   <div class="wrapbtns"><button class="btn sm" data-act="openmetal">Draw or edit edge metal</button></div>
@@ -993,15 +1053,25 @@ function countsHTML(){const gs=groups(),sv=P.items.filter(i=>TYPES[i.type].surve
   return x+`<div class="sec"><h3>Takeoff counts</h3><table class="counts">${gs.map(g=>{const t=TYPES[g.type];return `<tr><td><span class="code">${t.code}</span>${esc(t.name)} ${esc(sizeLabel(g.type,g.w,g.h))}<div class="sub">${byStr(g.by)}</div></td><td class="n">×${g.count}</td></tr>`}).join("")}</table></div>`}
 let openSec={};try{openSec=JSON.parse(localStorage.getItem("rw-folds")||"{}")||{}}catch(e){}
 function foldOpen(key,title,sum,force,warn){return `<details class="fold" data-fold="${key}" ${openSec[key]||force?"open":""}><summary><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3l5 5-5 5"/></svg><span class="ft">${title}</span><span class="fs${warn?" warn":""}">${sum}</span></summary><div class="sec fbody">`}
-function panelRoof(){const o=P.outline,st=roofStats();let h=`<div class="folds">`+foldOpen("outline","Roof outline",st?`${fmtInt(st.area)} sf · ${fmtInt(st.per)} lf`:o.pts.length?"Not closed":"Not traced",mode==="outline"||!o.closed,!st);
+function roofRowsHTML(){const js=jobStats();let h=`<div class="trows" role="group" aria-label="Roofs on this job">`;
+  for(const r of P.roofs){const st=roofStats(r),on=r===P.outline;const sub=st?`${fmtInt(st.per)} lf · ${st.edges} edges`:r.pts.length?`Not closed, ${r.pts.length} corner${r.pts.length>1?"s":""}`:"Not traced yet";
+    h+=`<button type="button" class="trow${on?" on":""}" data-act="roofsel" data-id="${r.id}" aria-pressed="${on}"><i style="background:${OUTLINE_C}"></i><div><b>${esc(r.name)}</b><small>${sub}</small></div><span class="n${st?"":" warn"}">${st?`${fmtInt(st.area)} sf`:"—"}</span></button>`}
+  if(js&&js.roofs.length>1)h+=`<div class="trow tot"><i style="background:transparent;box-shadow:none"></i><div><b>All roofs</b><small>${js.squares.toFixed(1)} squares · ${fmtInt(js.per)} lf</small></div><span class="n">${fmtInt(js.area)} sf</span></div>`;
+  return h+`</div>`}
+function panelRoof(){const o=P.outline,st=roofStats(),js=jobStats(),many=P.roofs.length>1;
+  const sum=many?(js?`${P.roofs.length} roofs · ${fmtInt(js.area)} sf`:`${P.roofs.length} roofs`):st?`${fmtInt(st.area)} sf · ${fmtInt(st.per)} lf`:o.pts.length?"Not closed":"Not traced";
+  let h=`<div class="folds">`+foldOpen("outline",many?"Roof outlines":"Roof outline",sum,mode==="outline"||!o.closed,!js);
+  if(many){h+=roofRowsHTML()+`<p class="roofsum">Tap a roof here or on the photo to work on it.</p><div class="fld"><label for="roof-name">Name of this roof</label><input id="roof-name" data-roofname="1" value="${esc(o.name)}" placeholder="e.g. Main roof, Low roof"></div>`}
   if(st)h+=`<div class="stats"><div><span>Area</span><b>${fmtInt(st.area)} sf</b></div><div><span>Squares</span><b>${st.squares.toFixed(1)}</b></div><div><span>Perimeter</span><b>${fmtInt(st.per)} lf</b></div><div><span>Edges</span><b>${st.edges}</b></div></div><p class="hint">In Select mode, drag the yellow corners to fine-tune.</p>`;
   else if(o.pts.length)h+=`<p class="hint">${o.pts.length} corner${o.pts.length>1?"s":""} placed. Tap the first corner to close the outline.</p>`;
-  else h+=`<p class="hint">Tap each roof corner on the photo. Step-downs and L-shapes are fine; just follow the edge.</p>`;
+  else h+=`<p class="hint">${many?"Tap each corner of this roof on the photo. Corners snap to the other roofs, so roofs that touch share an edge.":"Tap each roof corner on the photo. Step-downs and L-shapes are fine; just follow the edge."}</p>`;
   h+=`<div class="wrapbtns">`;
   if(!o.pts.length)h+=`<button class="btn primary" data-act="trace">Trace outline</button>`;
   if(o.pts.length&&!o.closed){h+=`<button class="btn" data-act="trace">Keep tracing</button>`;if(o.pts.length>=3)h+=`<button class="btn primary" data-act="closeol">Close outline</button>`;h+=`<button class="btn" data-act="popPt">Remove last corner</button>`}
-  if(o.pts.length)h+=`<button class="btn danger" data-act="clearol">${delArm==="ol"?"Tap again to clear":"Clear outline"}</button>`;
-  h+=`</div></div></details>`;
+  if(o.closed)h+=`<button class="btn primary" data-act="addroof">+ Add another roof</button>`;
+  if(many)h+=`<button class="btn danger" data-act="delroof">${delArm==="roofdel"?"Tap again to delete":`Delete ${esc(o.name)}`}</button>`;
+  else if(o.pts.length)h+=`<button class="btn danger" data-act="clearol">${delArm==="ol"?"Tap again to clear":"Clear outline"}</button>`;
+  h+=`</div>${o.closed&&!many?`<p class="hint">More than one roof on this photo? Add another roof and trace it. Each roof gets its own area and edges, and the takeoff adds them up.</p>`:""}</div></details>`;
   const s=P.scale;h+=foldOpen("scale","Scale",s.set?`1 ft = ${trim((1/s.ftPerPx).toFixed(1))} px`:"Not set",mode==="scale"||!s.set,!s.set);
   h+=s.set?`<p class="hint num">1 ft = ${trim(1/s.ftPerPx)} px · ${esc(s.note||"")}</p>`:`<div class="note-warn">Scale not set. Mark a length you know, like a tape-measured wall or a 3' parapet cap section.</div>`;
   if(mode==="scale"&&scaleDraft.p2){const px=Math.hypot(scaleDraft.p2.x-scaleDraft.p1.x,scaleDraft.p2.y-scaleDraft.p1.y);
@@ -1009,7 +1079,7 @@ function panelRoof(){const o=P.outline,st=roofStats();let h=`<div class="folds">
   else if(mode==="scale")h+=`<p class="hint">Tap both ends of the known length on the photo.</p><div class="wrapbtns"><button class="btn" data-act="cancelScale">Cancel</button></div>`;
   else h+=`<div class="wrapbtns"><button class="btn" data-act="goscale">${s.set?"Reset scale":"Set scale"}</button></div>`;
   h+=`<p class="hint">Scale is only accurate on straight-down photos. Angled shots stretch the far side of the roof.</p></div></details>`;
-  {const et=edgeTotals();const setLF=et?et.tot.parapet+et.tot.metal+et.tot.wall:0;h+=foldOpen("edges","Edges & flashing",!et?"Trace roof first":setLF?(et.tot.none>.5?`${fmtInt(setLF)} of ${fmtInt(setLF+et.tot.none)} lf`:`${fmtInt(setLF)} lf set`):"No edges set");
+  {const et=edgeTotals();const setLF=et?et.tot.parapet+et.tot.metal+et.tot.wall:0;h+=foldOpen("edges",many?`Edges & flashing: ${esc(o.name)}`:"Edges & flashing",!et?(many?"Close this roof first":"Trace roof first"):setLF?(et.tot.none>.5?`${fmtInt(setLF)} of ${fmtInt(setLF+et.tot.none)} lf`:`${fmtInt(setLF)} lf set`):"No edges set");
     if(!et)h+=`<p class="hint">Close the roof outline first, then tap each edge to mark it as parapet, edge metal or a wall tie-in.</p>`;
     else{h+=`<table class="counts">${Object.entries(ETYPES).map(([k,v])=>`<tr><td><span class="swatch" style="background:${v.c}"></span>${v.label}${k==="parapet"&&et.tot[k]?`<div class="sub">Coping and base flashing ${fmtInt(et.tot[k])} lf${et.flash(k)?` · approx. ${fmtInt(et.flash(k))} sf flashing`:""}</div>`:""}</td><td class="n">${fmtInt(et.tot[k])} lf</td></tr>`).join("")}<tr><td><span class="swatch" style="background:${OUTLINE_C}"></span>Not set</td><td class="n">${fmtInt(et.tot.none)} lf</td></tr></table>
       <p class="hint">Tap a roof edge on the photo to set its type and height.</p><div class="wrapbtns"><button class="btn sm" data-act="eall" data-v="parapet">All edges: parapet</button><button class="btn sm" data-act="eall" data-v="metal">All edges: edge metal</button><button class="btn sm" data-act="enav" data-v="1">Step through edges</button><button class="btn sm" data-act="openmetal">Edge metal drawings (${(P.profiles||[]).length})</button></div>`}
@@ -1047,9 +1117,9 @@ function specHTML(){const S=getSpec(),M=MFR[S.mfr],mt=calcMaterials();const num=
   h+=`<p class="hint">The materials list from these choices is on the <button class="lnk" data-act="gotakeoff">Takeoff tab</button>.</p>`;return h}
 function materialsHTML(mt){if(mt.missing)return `<div class="note-warn">${mt.missing}</div>`;
   return `<table class="counts">${mt.rows.map(r=>`<tr><td>${esc(r.item)}<div class="sub">${esc(r.basis)}</div></td><td class="n">${fmtInt(r.qty)} ${r.unit}${r.pack!==""?`<div class="sub">${r.pack} box${r.pack>1?"es":""}</div>`:""}</td></tr>`).join("")}</table>`}
-function panelTakeoff(){const o=P.outline,st=roofStats();
+function panelTakeoff(){const o=P.outline,st=jobStats();
   if(!st)return `<div class="empty"><p style="margin:0 0 10px"><b>No takeoff yet.</b> Trace the roof and close the outline, and the totals and materials list show up here.</p><button class="btn primary" data-act="trace">${o.pts.length?"Keep tracing":"Trace outline"}</button></div>`;
-  const et=edgeTotals(),left=et.tot.none,S=getSpec(),mt=calcMaterials(),nSym=P.items.filter(i=>TYPES[i.type]&&!TYPES[i.type].survey).length;
+  const et=jobEdgeTotals(),left=et.tot.none,S=getSpec(),mt=calcMaterials(),nSym=P.items.filter(i=>TYPES[i.type]&&!TYPES[i.type].survey).length;
   let h=`<div class="kpis"><div><b>${st.squares.toFixed(1)}</b><span>roof squares</span></div><div><b>${fmtInt(st.per)}</b><span>lf perimeter</span></div><div><b>${nSym}</b><span>symbol${nSym===1?"":"s"}</span></div></div>`;
   if(!P.scale.set)h+=`<div class="note-warn">Scale isn't set, so these numbers are rough. <button class="lnk" data-act="goscale">Set scale</button></div>`;
   if(left>=.5)h+=`<div class="note-warn">${fmtInt(left)} lf of edge has no type yet, so edge metal and flashing come up short. <button class="lnk" data-act="firstedge">Set edges</button></div>`;
@@ -1058,8 +1128,11 @@ function panelTakeoff(){const o=P.outline,st=roofStats();
   const gs=doneGas(),gl=gs.reduce((a,g)=>a+gasInfo(g).len,0),gb=gs.reduce((a,g)=>a+gasInfo(g).blocks.length,0);
   const parts=Object.keys(ETYPES).filter(k=>et.tot[k]>=.5).map(k=>`${ETYPES[k].label.toLowerCase()} ${fmtInt(et.tot[k])} lf`).join(", ");
   const row=(c,name,sub,val,warn)=>`<div class="trow"><i style="background:${c}"></i><div><b>${name}</b>${sub?`<small>${sub}</small>`:""}</div><span class="n${warn?" warn":""}">${val}</span></div>`;
-  h+=`<div class="sec"><h3>On this roof</h3><div class="trows">`
-    +row(OUTLINE_C,"Roof outline",`${st.edges} edges`,`${fmtInt(st.area)} sf`)
+  const MR=st.roofs.length>1||P.roofs.length>1,open=P.roofs.filter(r=>r.pts.length&&!(r.closed&&r.pts.length>=3));
+  if(open.length)h+=`<div class="note-warn">${open.map(r=>esc(r.name)).join(", ")} ${open.length>1?"aren't":"isn't"} closed yet, so ${open.length>1?"they're":"it's"} left out of these totals. <button class="lnk" data-act="roofsel" data-id="${open[0].id}">Finish ${esc(open[0].name)}</button></div>`;
+  h+=`<div class="sec"><h3>${MR?"On these roofs":"On this roof"}</h3><div class="trows">`
+    +(MR?st.roofs.map(x=>{const left=edgeTotals(x.r).tot.none;return row(OUTLINE_C,esc(x.r.name),`${x.squares.toFixed(1)} squares · ${fmtInt(x.per)} lf perimeter${left>=.5?` · ${fmtInt(left)} lf edges not set`:""}`,`${fmtInt(x.area)} sf`,left>=.5)}).join("")+row("transparent","All roofs",`${st.roofs.length} roofs · ${st.edges} edges`,`${fmtInt(st.area)} sf`)
+      :row(OUTLINE_C,"Roof outline",`${st.edges} edges`,`${fmtInt(st.area)} sf`))
     +row(ETYPES.metal.c,"Edges and flashing",parts||"No edge types set yet",`${fmtInt(st.per-left)} of ${fmtInt(st.per)} lf`,left>=.5)
     +(ws.length?row(WALKC,"Walkway pads",`${ws.length} run${ws.length===1?"":"s"}, ${fmtInt(wl)} lf`,`${wp} pads`):"")
     +(ts.length?row(PINK,"Sloped insulation",`${ts.length} area${ts.length===1?"":"s"}`,`${fmtInt(ta)} sf`):"")
@@ -1117,7 +1190,7 @@ $("#tabbody").addEventListener("click",async e=>{
     case "wpad":case "wgap":{const g=selGas();if(g){commit();g[a==="wpad"?"pad":"gap"]=+b.dataset.v;changed();renderPanel()}break}
     case "etype":if(selE!==null){commit();setEdge(selE,{type:b.dataset.v});changed();renderPanel()}break;
     case "enav":{const n=P.outline.pts.length;if(!P.outline.closed||n<3)break;const d=+b.dataset.v;const cur=selE===null?(d>0?-1:0):selE;const nx=((cur+d)%n+n)%n;clearSel();selE=nx;tab="item";if(mode!=="select")setMode("select");renderAll();break}
-    case "eall":{const n=P.outline.pts.length;commit();for(let i=0;i<n;i++)setEdge(i,{type:b.dataset.v});changed();renderPanel();toast(`All ${n} edges marked ${ETYPES[b.dataset.v].label.toLowerCase()}. Tap any edge to change it.`);break}
+    case "eall":{const n=P.outline.pts.length;commit();for(let i=0;i<n;i++)setEdge(i,{type:b.dataset.v});changed();renderPanel();toast(`All ${n} edges${multiRoof()?" on "+P.outline.name:""} marked ${ETYPES[b.dataset.v].label.toLowerCase()}. Tap any edge to change it.`);break}
     case "res":if(it){commit();it.res=b.dataset.v;changed();renderPanel()}break;
     case "addpic":if(it){picTarget=it.id;$("#fileItemPhoto").click()}break;
     case "rmpic":if(it){commit();it.pics=(it.pics||[]).filter(x=>x!==b.dataset.id);changed();renderPanel()}break;
@@ -1145,7 +1218,10 @@ $("#tabbody").addEventListener("click",async e=>{
     case "tdel":{const t=selTaper();if(t){commit();P.tapers=P.tapers.filter(x=>x!==t);selT=null;changed();renderPanel()}break}
     case "tlabel":case "tslope":{const t=selTaper();if(t){commit();t[a==="tlabel"?"name":"slope"]=b.dataset.v;changed();renderPanel()}break}
     case "trace":setMode("outline");break;
-    case "closeol":commit();P.outline.closed=true;mode="select";changed();renderAll();break;
+    case "addroof":{commit();const r=startNewRoof();setMode("outline");toast(`${r.name} started. Tap each corner, then tap the first corner to close it.`);break}
+    case "roofsel":{const id=b.dataset.id;if(!roofById(id))break;if(id!==P.ar){setActiveRoof(id);schedSave()}clearSel();tab="roof";if(!P.outline.closed&&mode!=="outline")setMode("outline");else renderAll();break}
+    case "delroof":{if(delArm!=="roofdel"){flashArm("roofdel");break}delArm=null;const nm=P.outline.name;commit();deleteRoof(P.ar);changed();renderAll();toast(`${nm} deleted. Undo brings it back.`);break}
+    case "closeol":commit();P.outline.closed=true;mode="select";changed();renderAll();closedToast();break;
     case "popPt":commit();P.outline.pts.pop();changed();renderPanel();break;
     case "clearol":if(delArm!=="ol"){flashArm("ol");break}delArm=null;commit();P.outline={pts:[],closed:false};changed();renderPanel();break;
     case "goscale":setMode("scale");break;
@@ -1177,7 +1253,8 @@ $("#tabbody").addEventListener("input",e=>{const el=e.target;const once=()=>{if(
     if(el.dataset.scope==="item")once();if(el.dataset.size==="w"){tgt.w=v;if(t.shape!=="rect")tgt.h=v}else tgt.h=v;
     if(el.dataset.scope==="item"){renderStage();schedSave()}else renderStage();
     document.querySelectorAll(`.chip[data-scope="${el.dataset.scope}"]`).forEach(c=>c.classList.toggle("on",+c.dataset.w===tgt.w&&(t.shape!=="rect"||+c.dataset.h===tgt.h)));return}
-  if(el.dataset.eprof){if(selE!==null){commit();const v=el.value;(P.profiles||[]).forEach(pr=>{pr.edges=(pr.edges||[]).filter(x=>x!==selE);if(pr.id===v)pr.edges.push(selE)});schedSave()}return}
+  if(el.dataset.eprof){if(selE!==null){commit();const v=el.value,ref=eref(selE);(P.profiles||[]).forEach(pr=>{pr.edges=(pr.edges||[]).filter(x=>x!==ref);if(pr.id===v)pr.edges.push(ref)});schedSave()}return}
+  if(el.dataset.roofname){once();P.outline.name=el.value;renderStage();schedSave();clearTimeout(window._rnT);window._rnT=setTimeout(()=>{if(!P.outline.name.trim())P.outline.name=nextRoofName({roofs:P.roofs.filter(r=>r!==P.outline)});const tb=document.querySelector('[data-act="roofsel"][aria-pressed="true"] b');if(tb)tb.textContent=P.outline.name},500);return}
   if(el.dataset.efield){if(selE!==null){once();setEdge(selE,{[el.dataset.efield]:el.value});schedSave();if(tab==="roof")renderPanel()}return}
   if(el.dataset.gfield){const g=selGas();if(g){once();if(el.dataset.gfield==="spacing"){const v=parseFloat(el.value);if(v>=1){g.spacing=v;renderStage();const c=document.querySelector(".card .stats div:nth-child(2) b");if(c)c.textContent=gasInfo(g).blocks.length}}else g.note=el.value;schedSave()}return}
   if(el.dataset.tfield){const t=selTaper();if(t){once();t[el.dataset.tfield]=el.value;if(el.dataset.tfield==="name")renderStage();schedSave()}return}
@@ -1209,7 +1286,7 @@ $("#filePhoto").onchange=async e=>{const fs=[...e.target.files];e.target.value="
 $("#fileStitch").onchange=e=>{const fs=[...e.target.files];e.target.value="";if(fs.length){stitchQ=fs.slice(0,5);nextStitch()}};
 $("#fileReplace").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f)return;try{const ph=await loadImageFile(f);
   const k=P.photo?ph.w/P.canvas.w:1;const hadScale=P.scale.set&&P.photo;
-  if(P.photo&&Math.abs(k-1)>1e-6){P.items.forEach(i=>{i.x*=k;i.y*=k});P.outline.pts.forEach(p=>{p.x*=k;p.y*=k});P.scale.ftPerPx/=k}
+  if(P.photo&&Math.abs(k-1)>1e-6){P.items.forEach(i=>{i.x*=k;i.y*=k});P.roofs.forEach(r=>r.pts.forEach(p=>{p.x*=k;p.y*=k}));P.scale.ftPerPx/=k}
   if(!P.photo){P.scale={ftPerPx:100/ph.w,set:false,note:""}}
   P.layers=null;P.photo=ph;P.canvas={w:ph.w,h:ph.h};openProject(P);saveNow();toast(hadScale?"Photo replaced. Check the scale if it was taken from a different height.":"Photo added. Set the scale next.")}catch(err){toast(err.message)}};
 $("#fileItemPhoto").onchange=async e=>{const fs=[...e.target.files];e.target.value="";const it=P.items.find(i=>i.id===picTarget);if(!fs.length||!it)return;
@@ -1235,11 +1312,12 @@ stage.addEventListener("pointerdown",e=>{if(!P)return;stage.setPointerCapture(e.
   const eEl=e.target.closest("[data-e]");if(!armed&&mode==="select"&&eEl){G={...base,type:"tapE",i:+eEl.dataset.e};return}
   const gEl=e.target.closest("[data-g]");if(!armed&&mode==="select"&&gEl){G={...base,type:"tapG",id:gEl.dataset.g};return}
   const tEl=e.target.closest("[data-t]");if(!armed&&mode==="select"&&tEl){G={...base,type:"tapT",id:tEl.dataset.t};return}
+  const rEl=e.target.closest("[data-roof]");if(!armed&&mode==="select"&&rEl){G={...base,type:"tapR",id:rEl.dataset.roof};return}
   G={...base,type:"tap"};
 });
 stage.addEventListener("pointermove",e=>{if(!P)return;
   if(ptrs.has(e.pointerId))ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
-  if(!G){if(e.pointerType==="mouse"&&(mode==="taper"||mode==="gas"||mode==="walk"||(mode==="measure"&&meas&&!meas.b))){hover=snapPt(toImg(e.clientX,e.clientY));renderStage();return}if(e.pointerType==="mouse"&&(mode==="outline"||(mode==="scale"&&scaleDraft.p1&&!scaleDraft.p2))){hover=toImg(e.clientX,e.clientY);renderStage()}return}
+  if(!G){if(e.pointerType==="mouse"&&(mode==="taper"||mode==="gas"||mode==="walk"||(mode==="measure"&&meas&&!meas.b))){hover=snapPt(toImg(e.clientX,e.clientY));renderStage();return}if(e.pointerType==="mouse"&&mode==="outline"){const q=toImg(e.clientX,e.clientY);hover=P.roofs.length>1?snapRoof(q,P.outline.closed?null:P.outline):q;renderStage();return}if(e.pointerType==="mouse"&&mode==="scale"&&scaleDraft.p1&&!scaleDraft.p2){hover=toImg(e.clientX,e.clientY);renderStage()}return}
   if(G.type==="pinch"){if(ptrs.size<2)return;const [a,b]=[...ptrs.values()];const d=Math.hypot(b.x-a.x,b.y-a.y),m={x:(a.x+b.x)/2,y:(a.y+b.y)/2};const s=stageSize();
     const k=Math.max(.05,Math.min(40,G.v0.z*d/G.d0))/G.v0.z;const mx=G.m0.x-s.l,my=G.m0.y-s.t;
     view={z:G.v0.z*k,tx:mx-(mx-G.v0.tx)*k+(m.x-G.m0.x),ty:my-(my-G.v0.ty)*k+(m.y-G.m0.y)};autoFit=false;renderStage();return}
@@ -1251,7 +1329,7 @@ stage.addEventListener("pointermove",e=>{if(!P)return;
     const r15=Math.round(a/15)*15;if(e.shiftKey||Math.abs(r15-a)<3)a=r15;G.it.rot=Math.round(a*10)/10%360;renderStage();const ri=$("#item-rot");if(ri)ri.value=trim(G.it.rot);return}
   if(G.type==="gvertex"){if(!G.c){commit();G.c=1}const q=snapPt(toImg(e.clientX,e.clientY),{g:G.g,i:G.i});G.g.pts[G.i]={x:q.x,y:q.y};hover=null;renderStage();return}
   if(G.type==="tvertex"){if(!G.c){commit();G.c=1}const q=snapPt(toImg(e.clientX,e.clientY),{t:G.t,i:G.i});G.t.pts[G.i]={x:q.x,y:q.y};hover=null;renderStage();return}
-  if(G.type==="vertex"){if(!G.c){commit();G.c=1}const p=toImg(e.clientX,e.clientY);P.outline.pts[G.i]={x:p.x,y:p.y};renderStage();return}
+  if(G.type==="vertex"){if(!G.c){commit();G.c=1}const p=snapRoof(toImg(e.clientX,e.clientY),P.outline);P.outline.pts[G.i]={x:p.x,y:p.y};renderStage();return}
   view={...G.v0,tx:G.v0.tx+dx,ty:G.v0.ty+dy};autoFit=false;renderStage();
 });
 function endPtr(e){ptrs.delete(e.pointerId);if(!G)return;
@@ -1260,12 +1338,13 @@ function endPtr(e){ptrs.delete(e.pointerId);if(!G)return;
   if(g.moved){if(g.c){schedSave();if(tab==="roof"||g.type==="rot"||g.type==="tvertex"||g.type==="gvertex")renderPanel()}return}
   if(e.type==="pointercancel")return;
   const p=toImg(e.clientX,e.clientY);
-  if(g.type==="vertex"&&g.closeTap){commit();P.outline.closed=true;mode="select";changed();renderAll();toast("Outline closed.");return}
+  if(g.type==="vertex"&&g.closeTap){commit();P.outline.closed=true;mode="select";changed();renderAll();closedToast();return}
   if(g.type==="gvertex"&&g.finishTap){finishGas(g.g);return}
   if(g.type==="tapE"){clearSel();selE=g.i;tab="item";renderAll();return}
   if(g.type==="tapG"){clearSel();selG=g.id;tab="item";renderAll();return}
   if(g.type==="tvertex"&&g.closeTap){commit();closeDraft(g.t);return}
   if(g.type==="tapT"){clearSel();selT=g.id;tab="item";renderAll();return}
+  if(g.type==="tapR"){if(g.id!==P.ar){setActiveRoof(g.id);schedSave()}clearSel();tab="roof";renderAll();return}
   if(g.type==="item"||g.type==="vertex"||g.type==="tvertex"||g.type==="gvertex"||g.type==="rot")return;
   if(armed){placeItem(armed.type,p.x,p.y,{w:armed.w,h:armed.h});return}
   if(g.type==="meas"){const q=g.p0;if(!meas||meas.b)meas={a:q,b:null};else meas.b=q;hover=null;renderStage();return}
@@ -1273,9 +1352,10 @@ function endPtr(e){ptrs.delete(e.pointerId);if(!G)return;
     const q=snapPt(p);d.pts.push({x:q.x,y:q.y});if(P.sample)delete P.sample;changed();tab="roof";renderPanel();return}
   if(mode==="taper"){let d=draftT();commit();if(!d){d={id:uid(),pts:[],closed:false,name:"Cricket",slope:"1/4",note:""};P.tapers.push(d)}clearSel();selT=d.id;
     const q=snapPt(p);d.pts.push({x:q.x,y:q.y});if(P.sample)delete P.sample;changed();if(tab!=="roof"){tab="roof"}renderPanel();return}
-  if(mode==="outline"){const o=P.outline;if(o.closed){toast("Outline is closed. Clear it in the Roof tab to retrace.");return}
-    if(o.pts.length>=3&&Math.hypot(p.x-o.pts[0].x,p.y-o.pts[0].y)*view.z<14){commit();o.closed=true;mode="select";changed();renderAll();return}
-    commit();o.pts.push(p);if(P.sample)delete P.sample;changed();renderPanel();return}
+  if(mode==="outline"){let o=P.outline,fresh=false;if(o.closed){commit();o=startNewRoof();fresh=true}
+    if(o.pts.length>=3&&Math.hypot(p.x-o.pts[0].x,p.y-o.pts[0].y)*view.z<14){commit();o.closed=true;mode="select";changed();renderAll();closedToast();return}
+    if(!fresh)commit();const q=P.roofs.length>1?snapRoof(p,o):p;o.pts.push({x:q.x,y:q.y});hover=null;if(P.sample)delete P.sample;changed();renderPanel();
+    if(fresh)toast(`${o.name} started. Tap each corner, then tap the first corner to close it.`);return}
   if(mode==="scale"){if(!scaleDraft.p1||scaleDraft.p2){scaleDraft={p1:p,p2:null}}else{scaleDraft.p2=p;hover=null}renderAll();if(scaleDraft.p2)setTimeout(()=>{const el=$("#sc-ft");if(el)el.focus()},30);return}
   if(sel||selT||selG||selE!==null){clearSel();renderAll()}
 }
@@ -1331,7 +1411,7 @@ function frac(inches){const neg=inches<0;let v=Math.abs(inches),w=Math.floor(v+1
 function parseLen(str){const t=String(str).replace(/["”]/g,"").trim();if(!t)return NaN;let m=t.match(/^(\d+(?:\.\d+)?)?\s*[- ]?\s*(?:(\d+)\/(\d+))?$/);if(!m||(!m[1]&&!m[2]))return NaN;return (m[1]?parseFloat(m[1]):0)+(m[2]?(+m[2])/(+m[3]||1):0)}
 const profLens=pr=>{const L=[];for(let i=0;i<pr.pts.length-1;i++){const a=pr.pts[i],b=pr.pts[i+1];L.push(Math.hypot(b.x-a.x,b.y-a.y))}return L};
 const profGirth=pr=>profLens(pr).reduce((a,b)=>a+b,0);
-const profLF=pr=>(pr.edges||[]).filter(i=>i<P.outline.pts.length).reduce((a,i)=>a+edgeLen(i),0);
+const profLF=pr=>prRefs(pr).reduce((a,x)=>a+edgeLen(x.i,x.r),0);
 const profTitle=pr=>[pr.name||"Untitled profile",pr.gauge,pr.material,pr.color].filter(x=>x&&String(x).trim()).join(", ");
 function profAngle(pts,i){const p=pts[i-1],v=pts[i],n=pts[i+1];const ax=p.x-v.x,ay=p.y-v.y,bx=n.x-v.x,by=n.y-v.y,la=Math.hypot(ax,ay),lb=Math.hypot(bx,by);if(!la||!lb)return 180;return Math.acos(Math.max(-1,Math.min(1,(ax*bx+ay*by)/(la*lb))))*180/Math.PI}
 function setProfAngle(pr,i,deg){const p=pr.pts[i-1],v=pr.pts[i],n=pr.pts[i+1];const ux=p.x-v.x,uy=p.y-v.y,dx=n.x-v.x,dy=n.y-v.y;const sg=(ux*dy-uy*dx)<0?-1:1;
@@ -1343,10 +1423,10 @@ function angleLabelPos(pts,i){const p=pts[i-1],v=pts[i],n=pts[i+1];const a=Math.
 let MP={id:null,drawing:false,hover:null,v:{z:24,tx:0,ty:0},fitted:false};
 const curProf=()=>(P.profiles||[]).find(x=>x.id===MP.id);
 function openMetal(edgeIdx){P.profiles=P.profiles||[];if(!curProf())MP.id=P.profiles[0]?P.profiles[0].id:null;MP.drawing=false;MP.hover=null;$("#metalDlg").hidden=false;
-  if(!P.profiles.length){if(edgeIdx!=null)newProfile(edgeIdx);else requestAnimationFrame(()=>{mAll();$("#mPill").innerHTML=`<span>No profiles yet. Press + New profile to draw one.</span>`})}else{if(edgeIdx!=null&&edgeIdx!==undefined){const pr=P.profiles.find(x=>(x.edges||[]).includes(edgeIdx));if(pr)MP.id=pr.id}requestAnimationFrame(()=>{mFit();mAll()})}}
+  if(!P.profiles.length){if(edgeIdx!=null)newProfile(edgeIdx);else requestAnimationFrame(()=>{mAll();$("#mPill").innerHTML=`<span>No profiles yet. Press + New profile to draw one.</span>`})}else{if(edgeIdx!=null&&edgeIdx!==undefined){const pr=P.profiles.find(x=>(x.edges||[]).includes(eref(edgeIdx)));if(pr)MP.id=pr.id}requestAnimationFrame(()=>{mFit();mAll()})}}
 function closeMetal(){if(MP.drawing)mFinish();$("#metalDlg").hidden=true;$("#mEdit").hidden=true;renderAll()}
 function newProfile(edgeIdx){commit();const n=(P.profiles||[]).length+1;const pr={id:uid(),name:n===1?"Coping":`Profile ${n}`,gauge:"24 ga",material:"",color:"",pts:[],edges:[]};
-  if(edgeIdx!=null&&edgeIdx!==undefined){P.profiles.forEach(x=>x.edges=(x.edges||[]).filter(e=>e!==edgeIdx));pr.edges.push(edgeIdx);const t=edgeOf(edgeIdx).type;if(t==="metal")pr.name="Edge metal";else if(t==="wall")pr.name="Counterflashing"}
+  if(edgeIdx!=null&&edgeIdx!==undefined){const ref=eref(edgeIdx);P.profiles.forEach(x=>x.edges=(x.edges||[]).filter(e=>e!==ref));pr.edges.push(ref);const t=edgeOf(edgeIdx).type;if(t==="metal")pr.name="Edge metal";else if(t==="wall")pr.name="Counterflashing"}
   P.profiles.push(pr);MP.id=pr.id;MP.drawing=true;MP.v={z:24,tx:0,ty:0};requestAnimationFrame(()=>{const r=$("#mSvg").getBoundingClientRect();MP.v={z:24,tx:r.width*.35,ty:r.height*.35};mAll()});schedSave()}
 function mFinish(){const pr=curProf();MP.drawing=false;MP.hover=null;if(pr&&pr.pts.length<2)pr.pts=[];schedSave();mAll()}
 const mSnapOn=()=>$("#mSnap").checked;
@@ -1379,11 +1459,12 @@ function mRender(){const sv=$("#mSvg"),r=sv.getBoundingClientRect(),{z,tx,ty}=MP
     $("#mPill").innerHTML=`<span>${t}</span>${pts.length>1?`<button type="button" class="btn sm primary" id="mDoneDraw">Finish (Enter)</button>`:""}`}
   else $("#mPill").innerHTML=pts.length>1?`<span>Double-click a length or angle to type an exact value · drag to pan</span>`:`<span>No drawing yet</span><button type="button" class="btn sm primary" id="mRedraw2">Start drawing</button>`}
 function mList(){const ps=P.profiles||[];$("#mList").innerHTML=ps.length?ps.map(pr=>`<button type="button" class="mi ${pr.id===MP.id?"on":""}" data-mid="${pr.id}"><b>${esc(pr.name||"Untitled profile")}</b><small>${pr.pts.length>1?frac(profGirth(pr))+" girth":"not drawn"} · ${fmtInt(profLF(pr))} lf</small></button>`).join(""):`<p class="hint">No profiles yet.</p>`}
-function mPlanSVG(pr){const o=P.outline;if(!o.closed||o.pts.length<3)return `<p class="hint">Close the roof outline to link edges.</p>`;const xs=o.pts.map(p=>p.x),ys=o.pts.map(p=>p.y),x0=Math.min(...xs),y0=Math.min(...ys),w=Math.max(...xs)-x0,hh=Math.max(...ys)-y0;
-  const W=280,H=Math.max(80,Math.min(200,W*hh/w)),pad=12,k=Math.min((W-pad*2)/w,(H-pad*2)/hh),X=v=>pad+(v-x0)*k+((W-pad*2)-w*k)/2,Y=v=>pad+(v-y0)*k+((H-pad*2)-hh*k)/2;let g="";
-  o.pts.forEach((a,i)=>{const b=o.pts[(i+1)%o.pts.length],mine=(pr.edges||[]).includes(i),other=!mine&&(P.profiles||[]).some(q=>q!==pr&&(q.edges||[]).includes(i));
-    g+=`<line x1="${X(a.x)}" y1="${Y(a.y)}" x2="${X(b.x)}" y2="${Y(b.y)}" stroke="${mine?"#22c55e":other?"#94a3b8":"#4b5563"}" stroke-width="${mine?5:3}" stroke-linecap="round" ${other?'stroke-dasharray="4 3"':""}/><line data-me="${i}" x1="${X(a.x)}" y1="${Y(a.y)}" x2="${X(b.x)}" y2="${Y(b.y)}" stroke="transparent" stroke-width="16" style="cursor:pointer"><title>Edge ${i+1}, ${ftIn(edgeLen(i)*12)}</title></line>`;
-    if(mine)g+=`<text x="${(X(a.x)+X(b.x))/2}" y="${(Y(a.y)+Y(b.y))/2-6}" font-size="10" font-family="IBM Plex Mono,monospace" fill="#fff" stroke="#000" stroke-width="2.5" paint-order="stroke" text-anchor="middle" pointer-events="none">${i+1}</text>`});
+function mPlanSVG(pr){const rs=closedRoofs();if(!rs.length)return `<p class="hint">Close the roof outline to link edges.</p>`;const all=rs.flatMap(r=>r.pts),xs=all.map(p=>p.x),ys=all.map(p=>p.y),x0=Math.min(...xs),y0=Math.min(...ys),w=Math.max(...xs)-x0||1,hh=Math.max(...ys)-y0||1;
+  const W=280,H=Math.max(80,Math.min(200,W*hh/w)),pad=12,k=Math.min((W-pad*2)/w,(H-pad*2)/hh),X=v=>pad+(v-x0)*k+((W-pad*2)-w*k)/2,Y=v=>pad+(v-y0)*k+((H-pad*2)-hh*k)/2;let g="";const MR=rs.length>1;
+  rs.forEach(r=>{if(MR){const c=centroid(r.pts);g+=`<text x="${X(c.x)}" y="${Y(c.y)+3}" font-size="9" font-family="IBM Plex Mono,monospace" fill="#9ca3af" text-anchor="middle" pointer-events="none">${esc(r.name)}</text>`}
+  r.pts.forEach((a,i)=>{const ref=eref(i,r),b=r.pts[(i+1)%r.pts.length],mine=(pr.edges||[]).includes(ref),other=!mine&&(P.profiles||[]).some(q=>q!==pr&&(q.edges||[]).includes(ref));
+    g+=`<line x1="${X(a.x)}" y1="${Y(a.y)}" x2="${X(b.x)}" y2="${Y(b.y)}" stroke="${mine?"#22c55e":other?"#94a3b8":"#4b5563"}" stroke-width="${mine?5:3}" stroke-linecap="round" ${other?'stroke-dasharray="4 3"':""}/><line data-me="${ref}" x1="${X(a.x)}" y1="${Y(a.y)}" x2="${X(b.x)}" y2="${Y(b.y)}" stroke="transparent" stroke-width="16" style="cursor:pointer"><title>${MR?esc(r.name)+" edge":"Edge"} ${i+1}, ${ftIn(edgeLen(i,r)*12)}</title></line>`;
+    if(mine)g+=`<text x="${(X(a.x)+X(b.x))/2}" y="${(Y(a.y)+Y(b.y))/2-6}" font-size="10" font-family="IBM Plex Mono,monospace" fill="#fff" stroke="#000" stroke-width="2.5" paint-order="stroke" text-anchor="middle" pointer-events="none">${i+1}</text>`})});
   return `<svg id="mPlan" viewBox="0 0 ${W} ${H}" role="img" aria-label="Roof outline, tap edges to link">${g}</svg>`}
 function mSide(){const pr=curProf(),el=$("#mSide");if(!pr){el.innerHTML=`<div class="mempty">Add a profile to start drawing.</div>`;return}
   const L=profLens(pr),f=(k,label,ph,list)=>`<div class="fld"><label for="mp-${k}">${label}</label><input id="mp-${k}" data-mp="${k}" value="${esc(pr[k]||"")}" placeholder="${ph}" ${list?`list="${list}"`:""}></div>`;
@@ -1394,8 +1475,8 @@ function mSide(){const pr=curProf(),el=$("#mSide");if(!pr){el.innerHTML=`<div cl
   if(L.length){h+=`<div class="sec"><h3>Legs & bends</h3><table class="counts">`;for(let i=0;i<L.length;i++){h+=`<tr><td>Leg ${i+1}</td><td class="n"><input data-mlen="${i}" value="${esc(frac(L[i]).replace('"',''))}" inputmode="decimal" aria-label="Leg ${i+1} length in inches"> in</td></tr>`;
       if(i<L.length-1)h+=`<tr><td style="padding-left:14px;color:var(--muted)">Bend ${i+1}</td><td class="n"><input data-mang="${i+1}" value="${trim(Math.round(profAngle(pr.pts,i+1)*10)/10)}" inputmode="decimal" aria-label="Bend ${i+1} angle in degrees"> °</td></tr>`}
     h+=`</table><p class="hint">Angles are the inside angle between legs: 90° is a square bend, 180° is flat. Changing one keeps earlier legs in place and swings the rest.</p></div>`}
-  h+=`<div class="sec"><h3>Linked roof edges</h3>${mPlanSVG(pr)}<p class="hint">${(pr.edges||[]).length?`Edges ${[...pr.edges].map(i=>i+1).sort((a,b)=>a-b).join(", ")}. `:""}Tap edges to add or remove them. Green is this profile; dashed gray edges belong to another profile.</p>
-    ${P.outline.closed&&P.outline.pts.length>2?`<div class="wrapbtns">${Object.entries(ETYPES).map(([k,v])=>`<button type="button" class="btn sm" data-mact="linktype" data-v="${k}">All ${v.label.split(" /")[0].toLowerCase()} edges</button>`).join("")}</div>`:""}</div>`;
+  h+=`<div class="sec"><h3>Linked roof edges</h3>${mPlanSVG(pr)}<p class="hint">${prRefs(pr).length?`Linked: ${edgeListTxt(prRefs(pr))}. `:""}Tap edges to add or remove them. Green is this profile; dashed gray edges belong to another profile.</p>
+    ${closedRoofs().length?`<div class="wrapbtns">${Object.entries(ETYPES).map(([k,v])=>`<button type="button" class="btn sm" data-mact="linktype" data-v="${k}">All ${v.label.split(" /")[0].toLowerCase()} edges</button>`).join("")}</div>`:""}</div>`;
   h+=`<div class="wrapbtns"><button type="button" class="btn" data-mact="redraw">Redraw</button><button type="button" class="btn" data-mact="dup">Duplicate</button><button type="button" class="btn danger" data-mact="del">${delArm==="mdel"?"Tap again to delete":"Delete profile"}</button></div>`;
   const ae=document.activeElement,keep=ae&&el.contains(ae)?ae.id||null:null;el.innerHTML=h;if(keep){const k=document.getElementById(keep);if(k)k.focus()}}
 function mAll(){mList();mRender();mSide()}
@@ -1435,12 +1516,12 @@ $("#mSide").addEventListener("input",e=>{const el=e.target,pr=curProf();if(!pr)r
 $("#mSide").addEventListener("change",e=>{const el=e.target;if(el.dataset.mlen!==undefined)applyM("len",+el.dataset.mlen,el.value);else if(el.dataset.mang!==undefined)applyM("ang",+el.dataset.mang,el.value)});
 $("#mSide").addEventListener("keydown",e=>{if(e.key==="Enter"&&(e.target.dataset.mlen!==undefined||e.target.dataset.mang!==undefined)){e.preventDefault();e.target.blur()}});
 $("#mSide").addEventListener("click",e=>{const pr=curProf();if(!pr)return;const me=e.target.closest("[data-me]");
-  if(me){const i=+me.dataset.me;commit();const had=(pr.edges||[]).includes(i);P.profiles.forEach(q=>q.edges=(q.edges||[]).filter(x=>x!==i));if(!had)pr.edges.push(i);schedSave();mAll();return}
+  if(me){const ref=me.dataset.me;commit();const had=(pr.edges||[]).includes(ref);P.profiles.forEach(q=>q.edges=(q.edges||[]).filter(x=>x!==ref));if(!had)pr.edges.push(ref);schedSave();mAll();return}
   const b=e.target.closest("[data-mact]");if(!b)return;const a=b.dataset.mact;
   if(a==="redraw"){commit();pr.pts=[];MP.drawing=true;MP.hover=null;schedSave();mAll()}
   if(a==="dup"){commit();const c={...JSON.parse(JSON.stringify(pr)),id:uid(),name:(pr.name||"Profile")+" copy",edges:[]};P.profiles.push(c);MP.id=c.id;schedSave();mFit();mAll()}
   if(a==="del"){if(delArm!=="mdel"){delArm="mdel";mSide();setTimeout(()=>{if(delArm==="mdel"){delArm=null;mSide()}},3500);return}delArm=null;commit();P.profiles=P.profiles.filter(x=>x!==pr);MP.id=P.profiles[0]?P.profiles[0].id:null;MP.drawing=false;schedSave();mFit();mAll()}
-  if(a==="linktype"){commit();const t=b.dataset.v;P.outline.pts.forEach((_,i)=>{if(edgeOf(i).type===t){P.profiles.forEach(q=>q.edges=(q.edges||[]).filter(x=>x!==i));pr.edges.push(i)}});schedSave();mAll();toast(`Linked all ${ETYPES[t].label.toLowerCase()} edges to ${pr.name||"this profile"}.`)}});
+  if(a==="linktype"){commit();const t=b.dataset.v;closedRoofs().forEach(r=>r.pts.forEach((_,i)=>{if(edgeOf(i,r).type===t){const ref=eref(i,r);P.profiles.forEach(q=>q.edges=(q.edges||[]).filter(x=>x!==ref));pr.edges.push(ref)}}));schedSave();mAll();toast(`Linked all ${ETYPES[t].label.toLowerCase()} edges to ${pr.name||"this profile"}.`)}});
 function metalKey(e){if(e.target&&e.target.id==="mEdit")return;const typing=/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName||"");
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="z"&&!typing){e.preventDefault();e.shiftKey?redo():undo();return}
   if(e.key==="Escape"){if(MP.drawing)mFinish();else closeMetal();return}if(typing)return;
@@ -1463,12 +1544,12 @@ function getSpec(){if(P.spec&&!P.spec.sv){P.spec.sv=2;if(P.spec.insPer==8||P.spe
 function rememberSpec(){try{localStorage.setItem("rw-spec",JSON.stringify(P.spec))}catch(e){}}
 const PIPE_TYPES=new Set(["vp","fl"]), CURB_TYPES=new Set(["rtu","cb","sk","ht","ef","ke"]);
 function fastLen(stack,deck){const pen=1;return Math.max(2,Math.ceil(stack+pen-0.05))}
-function calcMaterials(){const S=getSpec(),M=MFR[S.mfr],st=roofStats(),et=edgeTotals(),f=fpp(),out=[];const W=1+(+S.waste||0)/100;
+function calcMaterials(){const S=getSpec(),M=MFR[S.mfr],st=jobStats(),et=jobEdgeTotals(),f=fpp(),out=[];const W=1+(+S.waste||0)/100;
   const add=(group,item,qty,unit,basis,packKey)=>{if(qty===null||qty===undefined||isNaN(qty))return;const pk=packKey&&M.packs[packKey];out.push({group,item,qty,unit,basis,pack:pk?Math.ceil(qty/pk):"",packSize:pk||""})};
-  if(!st)return {rows:out,spec:S,mfr:M,missing:"Close the roof outline to calculate materials."};
+  if(!st)return {rows:out,spec:S,mfr:M,missing:P.roofs.length>1?"Close a roof outline to calculate materials.":"Close the roof outline to calculate materials."};
   const A=st.area,PER=st.per;
   // membrane
-  const wallLF=et?et.tot.parapet+et.tot.wall:0;let wallSF=0;if(et&&P.outline.pts.length){P.outline.pts.forEach((_,i)=>{const e=edgeOf(i);if(e.type==="parapet"||e.type==="wall"){const ht=+e.ht>0?+e.ht:+S.parapetHt;wallSF+=edgeLen(i)*(ht+12)/12}})}
+  const wallLF=et?et.tot.parapet+et.tot.wall:0;let wallSF=0;closedRoofs().forEach(r=>r.pts.forEach((_,i)=>{const e=edgeOf(i,r);if(e.type==="parapet"||e.type==="wall"){const ht=+e.ht>0?+e.ht:+S.parapetHt;wallSF+=edgeLen(i,r)*(ht+12)/12}}));
   const curbs=P.items.filter(i=>CURB_TYPES.has(i.type));let curbSF=0;curbs.forEach(it=>{const t=TYPES[it.type],h=t.shape==="square"?it.w:it.h;curbSF+=2*(it.w+h)/12*(+S.curbHt)/12});
   const rollW=+S.rollW||10,lapFt=(+S.lap||6)/12,seamFactor=rollW/Math.max(1,rollW-lapFt);
   const memSF=(A*seamFactor+wallSF+curbSF)*W,rollSF=rollW*100;
@@ -1493,18 +1574,18 @@ function calcMaterials(){const S=getSpec(),M=MFR[S.mfr],st=roofStats(),et=edgeTo
   const pipes=P.items.filter(i=>PIPE_TYPES.has(i.type));const inRange=pipes.filter(i=>i.w<=M.bootMax),big=pipes.filter(i=>i.w>M.bootMax);
   if(pipes.length)add("Accessories",`${M.boot}, ${M.bootRange} combo`,inRange.length,"pcs",`${inRange.length} vent pipes and flues up to ${M.bootMax}"`,"boot");
   if(big.length)add("Accessories",`Pipe over ${M.bootMax}": field-fabricated or split seal`,big.length,"pcs",big.map(i=>`${tagOf(i)} ${trim(i.w)}"`).join(", "));
-  let ucOutline=0;if(et){const n=P.outline.pts.length;for(let i=0;i<n;i++){const a=edgeOf((i-1+n)%n).type,b=edgeOf(i).type;if(a==="parapet"||a==="wall"||b==="parapet"||b==="wall")ucOutline++}}
+  let ucOutline=0;closedRoofs().forEach(r=>{const n=r.pts.length;for(let i=0;i<n;i++){const a=edgeOf((i-1+n)%n,r).type,b=edgeOf(i,r).type;if(a==="parapet"||a==="wall"||b==="parapet"||b==="wall")ucOutline++}});
   const scup=P.items.filter(i=>i.type==="sc").length;const ucQty=ucOutline+curbs.length*4+scup*4;if(ucQty)add("Accessories",M.uc,ucQty,"pcs",`${ucOutline} wall/parapet corners + ${curbs.length} curbs × 4 + ${scup} through-wall scuppers × 4`,"uc");
   if(+S.mil>=60){const rollsField=Math.ceil(A*seamFactor/rollSF);const tj=Math.max(2,rollsField*2);add("Accessories",M.tj,tj,"pcs",`About 2 per field roll (end laps), required on ${S.mil} mil`,"tj")}
   // edges
-  const profs=(P.profiles||[]).filter(pr=>pr.pts.length>1&&(pr.edges||[]).length);const linked=new Set(profs.flatMap(pr=>pr.edges));
-  for(const pr of profs){const lf=profLF(pr);add("Edge metal",`${profTitle(pr)}, ${frac(profGirth(pr))} stretch-out`,Math.ceil(lf/10),"10' pcs",`${fmtInt(lf)} lf on edges ${pr.edges.map(i=>i+1).sort((a,b)=>a-b).join(", ")}`)}
-  if(et){const un={parapet:0,metal:0,wall:0};P.outline.pts.forEach((_,i)=>{const t=edgeOf(i).type;if(un[t]!==undefined&&!linked.has(i))un[t]+=edgeLen(i)});
+  const profs=(P.profiles||[]).filter(pr=>pr.pts.length>1&&prRefs(pr).length);const linked=new Set(profs.flatMap(pr=>prRefs(pr).map(x=>x.s)));
+  for(const pr of profs){const lf=profLF(pr);add("Edge metal",`${profTitle(pr)}, ${frac(profGirth(pr))} stretch-out`,Math.ceil(lf/10),"10' pcs",`${fmtInt(lf)} lf on ${edgeListTxt(prRefs(pr))}`)}
+  if(et){const un={parapet:0,metal:0,wall:0};closedRoofs().forEach(r=>r.pts.forEach((_,i)=>{const t=edgeOf(i,r).type;if(un[t]!==undefined&&!linked.has(eref(i,r)))un[t]+=edgeLen(i,r)}));
     if(un.parapet)add("Edges","Coping",Math.ceil(un.parapet),"lf","Parapet edges"+(linked.size?" without a profile":""));if(un.metal)add("Edges","Edge metal / gravel stop",Math.ceil(un.metal),"lf","Edge metal edges"+(linked.size?" without a profile":""));if(un.wall)add("Edges","Termination bar & counterflashing",Math.ceil(un.wall),"lf","Wall tie-in edges"+(linked.size?" without a profile":""))}
   const ws=doneWalks();if(ws.length){const byPad={};ws.forEach(g=>{const k=+g.pad||30;byPad[k]=(byPad[k]||0)+walkInfo(g).pads.length});Object.entries(byPad).forEach(([k,v])=>add("Other",`Walkway pads ${k}"×${k}"`,v,"pcs",`${ws.length} run${ws.length>1?"s":""}`))}
   const ct=closedTapers();if(ct.length)add("Other","Tapered insulation (crickets / saddles)",Math.ceil(ct.reduce((a,t)=>a+tStats(t).area,0)),"sf",`${ct.length} sloped area${ct.length>1?"s":""}`);
   const gs=doneGas();if(gs.length){const b=gs.reduce((a,g)=>a+gasInfo(g).blocks.length,0);add("Other","Gas line support blocks",b,"pcs",`${gs.length} line${gs.length>1?"s":""}, ${fmtInt(gs.reduce((a,g)=>a+gasInfo(g).len,0))} lf`)}
-  return {rows:out,spec:S,mfr:M,area:A,per:PER}}
+  return {rows:out,spec:S,mfr:M,area:A,per:PER,roofs:st.roofs}}
 function equipCounts(){const m=new Map();for(const it of P.items){const t=TYPES[it.type];if(!t||t.survey||t.cat==="issue")continue;let k,name;
     if(PIPE_TYPES.has(it.type)){k="pipes";name="Vent pipes & flues"}else{k=it.type;name=t.name}
     if(!m.has(k))m.set(k,{name,count:0,ord:TYPE_ORDER.indexOf(it.type)});m.get(k).count++}
@@ -1516,7 +1597,9 @@ function buildCSV(){const rows=[],j=P.job,add=(...c)=>rows.push(c),blank=()=>row
   add("System",`${M.label} ${M.membrane} ${S.mil} mil, mechanically attached, ${S.deck} deck`);
   if(!P.scale.set)add("Note","Scale not verified, quantities are rough");blank();
   if(mt.missing){add(mt.missing)}else{
-    add("Roof area (sf)",Math.round(mt.area));add("Squares",+(mt.area/100).toFixed(1));add("Perimeter (lf)",Math.round(mt.per));blank();
+    add(mt.roofs.length>1?"Roof area, all roofs (sf)":"Roof area (sf)",Math.round(mt.area));add("Squares",+(mt.area/100).toFixed(1));add("Perimeter (lf)",Math.round(mt.per));blank();
+    if(mt.roofs.length>1){add("ROOF AREAS");add("Roof","Area (sf)","Squares","Perimeter (lf)","Edges");for(const x of mt.roofs)add(x.r.name,Math.round(x.area),+x.squares.toFixed(1),Math.round(x.per),x.edges);
+      const open=P.roofs.filter(r=>r.pts.length&&!(r.closed&&r.pts.length>=3));if(open.length)add("Note",`${open.map(r=>r.name).join(", ")} not closed, left out of totals`);blank()}
     const hasPacks=mt.rows.some(r=>r.pack!=="");add("Item","Qty","Unit",...(hasPacks?["Boxes","Per box"]:[]));let grp="";
     for(const r of mt.rows){if(r.group!==grp){if(grp)blank();add(r.group.toUpperCase());grp=r.group}add(r.item,r.qty,r.unit,...(hasPacks?[r.pack,r.packSize]:[]))}}
   const eq=equipCounts();if(eq.length){blank();add("PENETRATIONS & EQUIPMENT");for(const e of eq)add(e.name,e.count,"ea")}
@@ -1552,7 +1635,7 @@ $("#exportForm").addEventListener("submit",async e=>{e.preventDefault();const bt
   try{const blob=await buildPDF({size:exSize,photo:$("#exPhoto").checked&&!!P.photo,fade:+$("#exFade").value/100,taper:$("#exTaper").checked&&!$("#exTaper").disabled,sections:$("#exSec").value,statuses:exStatuses(),schedule:$("#exSched").checked,photos:$("#exPics").checked&&!$("#exPics").disabled,metal:$("#exMetal").checked&&!$("#exMetal").disabled,metalOnly:$("#exMetalOnly").checked&&!$("#exMetalOnly").disabled});closeExport();await saveBlob(`${safeName(P.job.name)} - ${$("#exMetalOnly").checked?"Edge Metal":"Roof Plan"}.pdf`,blob)}
   catch(err){console.error(err);toast("Couldn't build the PDF: "+(err.message||err))}finally{btn.disabled=false;btn.textContent="Save PDF"}});
 
-function pdfBounds(tight){const xs=[],ys=[];P.outline.pts.forEach(p=>{xs.push(p.x);ys.push(p.y)});(P.tapers||[]).forEach(t=>t.pts.forEach(p=>{xs.push(p.x);ys.push(p.y)}));(P.gas||[]).forEach(g=>g.pts.forEach(p=>{xs.push(p.x);ys.push(p.y)}));
+function pdfBounds(tight){const xs=[],ys=[];P.roofs.forEach(r=>r.pts.forEach(p=>{xs.push(p.x);ys.push(p.y)}));(P.tapers||[]).forEach(t=>t.pts.forEach(p=>{xs.push(p.x);ys.push(p.y)}));(P.gas||[]).forEach(g=>g.pts.forEach(p=>{xs.push(p.x);ys.push(p.y)}));
   P.items.forEach(it=>{const r=itemExtentPx(it);xs.push(it.x-r,it.x+r);ys.push(it.y-r,it.y+r)});
   if(!xs.length)return {x:0,y:0,w:P.canvas.w,h:P.canvas.h};
   let x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);const pad=tight?0:Math.max(x1-x0,y1-y0)*.07+20;
@@ -1567,9 +1650,9 @@ function sectionGrid(size,choice){const B=pdfBounds(),land=B.w>=B.h,{D}=layoutDi
   if(choice==="auto"){const s0=Math.min(D.w/B.w,D.h/B.h),fpi=72/s0*f;if(fpi<=SEC_TARGET_FPI*1.15)return [];let zf=fpi/SEC_TARGET_FPI;
     for(let k=0;k<8;k++){c=Math.ceil(T.w*s0*zf/D.w-.05);r=Math.ceil(T.h*s0*zf/D.h-.05);if(c*r<=16)break;zf*=.85}c=Math.max(1,c);r=Math.max(1,r)}
   else{const n=+choice;if(!n)return [];const da=D.w/D.h;let best=null;for(let cc=1;cc<=n;cc++){if(n%cc)continue;const rr=n/cc;const sc=Math.abs(Math.log((T.w/cc)/(T.h/rr)/da));if(!best||sc<best.sc)best={c:cc,r:rr,sc}}c=best.c;r=best.r}
-  if(c*r<2)return [];const cw=T.w/c,ch=T.h/r,o=P.outline,out=[];
+  if(c*r<2)return [];const cw=T.w/c,ch=T.h/r,RSg=P.roofs.filter(r=>r.pts.length),out=[];
   for(let yi=0;yi<r;yi++)for(let xi=0;xi<c;xi++){const cell={x:T.x+xi*cw,y:T.y+yi*ch,w:cw,h:ch};const inC=p=>p.x>=cell.x&&p.x<=cell.x+cell.w&&p.y>=cell.y&&p.y<=cell.y+cell.h;
-    const used=P.items.some(inC)||(P.gas||[]).some(g=>g.pts.some(inC))||o.pts.some(inC)||(o.closed&&o.pts.length>2&&[[.5,.5],[.15,.15],[.85,.15],[.15,.85],[.85,.85]].some(([u,v])=>pip({x:cell.x+cell.w*u,y:cell.y+cell.h*v},o.pts)));
+    const used=P.items.some(inC)||(P.gas||[]).some(g=>g.pts.some(inC))||RSg.some(o=>o.pts.some(inC)||(o.closed&&o.pts.length>2&&[[.5,.5],[.15,.15],[.85,.15],[.15,.85],[.85,.85]].some(([u,v])=>pip({x:cell.x+cell.w*u,y:cell.y+cell.h*v},o.pts))));
     if(used||!o.closed)out.push(cell)}
   out.forEach((cl,i)=>cl.letter=String.fromCharCode(65+i));return out}
 async function buildPDF(opt){
@@ -1580,7 +1663,7 @@ async function buildPDF(opt){
   const X=x=>ox+(x-VB.x)*s,Y=y=>oy+(y-VB.y)*s;
   const f=fpp();const GS=o=>doc.setGState(new doc.GState({opacity:o}));
   const INK=[20,24,28],MUT=[95,105,115],LN=[205,212,218],PK=[226,40,132],BLU=[2,112,180];
-  const st=roofStats(),j=P.job,o=P.outline;
+  const st=jobStats(),j=P.job,RS=P.roofs.filter(r=>r.pts.length>1),RSc=closedRoofs(),MULTI=RS.length>1;
   const SF=opt.statuses||new Set(Object.keys(STATUS));const vis=it=>TYPES[it.type]&&(TYPES[it.type].survey||SF.has(it.status));const ITEMS=P.items.filter(vis);
   const sorter=(a,b)=>TYPE_ORDER.indexOf(a.type)-TYPE_ORDER.indexOf(b.type)||(a.n||0)-(b.n||0);
   const poly=(pts,style,closed)=>{if(pts.length<2)return;const d=[];for(let i=1;i<pts.length;i++)d.push([(pts[i].x-pts[i-1].x)*s,(pts[i].y-pts[i-1].y)*s]);doc.lines(d,X(pts[0].x),Y(pts[0].y),[1,1],style,closed)};
@@ -1643,7 +1726,7 @@ async function buildPDF(opt){
   const drawPhoto=Bv=>{if(!im)return;const r=Math.min(3,2600/Math.max(Bv.w,Bv.h));const c=document.createElement("canvas");c.width=Math.max(1,Math.round(Bv.w*r));c.height=Math.max(1,Math.round(Bv.h*r));
     const g=c.getContext("2d");g.fillStyle="#fff";g.fillRect(0,0,c.width,c.height);g.drawImage(im,-Bv.x*r,-Bv.y*r,P.canvas.w*r,P.canvas.h*r);g.fillStyle=`rgba(255,255,255,${1-opt.fade})`;g.fillRect(0,0,c.width,c.height);
     doc.addImage(c.toDataURL("image/jpeg",.86),"JPEG",ox,oy,Bv.w*s,Bv.h*s)};
-  const drawEdges=()=>{if(!o.closed||o.pts.length<3)return;for(let i=0;i<o.pts.length;i++){const e=ETYPES[edgeOf(i).type];if(!e)continue;const a=o.pts[i],b=o.pts[(i+1)%o.pts.length];
+  const drawEdges=()=>{for(const o of RSc)for(let i=0;i<o.pts.length;i++){const e=ETYPES[edgeOf(i,o).type];if(!e)continue;const a=o.pts[i],b=o.pts[(i+1)%o.pts.length];
       doc.setDrawColor(...e.pdf);doc.setLineWidth(2.8*K);if(e.dash)doc.setLineDashPattern([4,2.5],0);doc.line(X(a.x),Y(a.y),X(b.x),Y(b.y));doc.setLineDashPattern([],0)}};
   const drawWalks=()=>{for(const g of doneWalks()){const wi=walkInfo(g);doc.setDrawColor(120,125,130);doc.setLineWidth(.5);doc.setLineDashPattern([2,2],0);poly(g.pts,"S",false);doc.setLineDashPattern([],0);
       const hs=Math.max(inPx(+g.pad||30)/2*s,1.4*K);wi.pads.forEach(pd=>{const ca=Math.cos(pd.a),sa=Math.sin(pd.a),cx=X(pd.x),cy=Y(pd.y);const cs=[[-hs,-hs],[hs,-hs],[hs,hs],[-hs,hs]].map(([u,v])=>[cx+u*ca-v*sa,cy+u*sa+v*ca]);const dl=[];for(let i=1;i<4;i++)dl.push([cs[i][0]-cs[i-1][0],cs[i][1]-cs[i-1][1]]);doc.setFillColor(205,209,214);doc.setDrawColor(85,90,96);doc.setLineWidth(.4);doc.lines(dl,cs[0][0],cs[0][1],[1,1],"FD",true)});
@@ -1652,11 +1735,12 @@ async function buildPDF(opt){
     doc.setDrawColor(...GOLD);doc.setLineWidth(1.8*K);doc.setLineJoin&&doc.setLineJoin("round");poly(g.pts,"S",false);
     const bs=Math.max(inPx(8)*s,2.4*K);doc.setFillColor(150,150,155);doc.setDrawColor(40,40,45);doc.setLineWidth(.4);gi.blocks.forEach(b=>doc.rect(X(b.x)-bs/2,Y(b.y)-bs/2,bs,bs,"FD"));
     if(gi.longest){const [a,b]=gi.longest;label(`${gasTag(g)} ${g.size}`,X((a.x+b.x)/2)+3,Y((a.y+b.y)/2)-5*K,5.8*K,GOLDT)}}};
+  const roofTags=fz=>{if(!MULTI)return;for(const o of RSc){const c=centroid(o.pts),t=`${o.name}  ${fmtInt(roofStats(o).area)} sf`;doc.setFont("helvetica","bold");doc.setFontSize(fz);label(t,X(c.x)-doc.getTextWidth(t)/2,Y(c.y),fz,INK)}};
   const clipOn=()=>{doc.saveGraphicsState();doc.rect(D.x,D.y,D.w,D.h,null);doc.clip();doc.discardPath()};
   const clipOff=()=>doc.restoreGraphicsState();
   const drawPlan=(Bv,labels)=>{setView(Bv);frame();clipOn();drawPhoto(Bv);
-    if(o.pts.length>1){doc.setDrawColor(...INK);doc.setLineWidth(1.4*K);if(o.closed&&!opt.photo){doc.setFillColor(244,246,248);poly(o.pts,"FD",true)}else poly(o.pts,"S",o.closed);edgeDims(o.pts,o.closed,INK,6.5*K,8,false)}
-    drawEdges();drawWalks();drawGas(false);
+    for(const o of RS){doc.setDrawColor(...INK);doc.setLineWidth(1.4*K);if(o.closed&&!opt.photo){doc.setFillColor(244,246,248);poly(o.pts,"FD",true)}else poly(o.pts,"S",o.closed);edgeDims(o.pts,o.closed,INK,6.5*K,8,MULTI)}
+    drawEdges();roofTags(6.4*K);drawWalks();drawGas(false);
     for(const it of ITEMS){const t=TYPES[it.type];if(t.survey){const rc=it.res?RESULTS[it.res].pdf:[255,255,255];doc.setFillColor(...rc);doc.setDrawColor(...INK);doc.setLineWidth(.8);itemShape(it,"FD",2.2*K);continue}
       const col=STATUS[it.status].pdf;doc.setDrawColor(...col);doc.setFillColor(...col);doc.setLineWidth(.9*K);if(t.dash)doc.setLineDashPattern([2.2,1.6],0);
       GS(.3);itemShape(it,"F",2.2*K);GS(1);const ext=itemShape(it,"S",2.2*K);doc.setLineDashPattern([],0);
@@ -1669,7 +1753,10 @@ async function buildPDF(opt){
       if(t.shape==="circle")doc.circle(icx,icy,4*K,"S");else if(t.shape==="square")doc.rect(icx-4*K,icy-4*K,8*K,8*K,"S");else{const k=8*K/Math.max(g.w,g.h);const rw=Math.max(g.w*k,1.5),rh=Math.max(g.h*k,1.5);doc.rect(icx-rw/2,icy-rh/2,rw,rh,"S")}doc.setLineDashPattern([],0)}}))}
     const cores=items.filter(i=>TYPES[i.type].survey).sort(sorter);
     if(cores.length){rows.push(head("CORE CUTS & MOISTURE",true));for(const it of cores){const t=TYPES[it.type],r=RESULTS[it.res];rows.push(textRow(`${tagOf(it)}  ${t.name}`,r?r.label:"Not set",[it.reading,it.layers,it.note].filter(x=>x&&x.trim()).join(" · "),{col:r?r.pdf:MUT,indent:15*K,icon:(x,y)=>{const cx=x+6*K,cy=y+7*K,rr=4*K;doc.setFillColor(...(r?r.pdf:[255,255,255]));doc.setDrawColor(...INK);doc.setLineWidth(.7);doc.lines([[rr,rr],[-rr,rr],[-rr,-rr]],cx,cy-rr,[1,1],"FD",true)}}))}}
-    const et=withGas?edgeTotals():null;
+    if(withGas&&MULTI&&st){rows.push(head("ROOF AREAS",true));for(const x of st.roofs)rows.push(textRow(x.r.name,`${fmtInt(x.area)} sf`,`${x.squares.toFixed(1)} squares · ${fmtInt(x.per)} lf perimeter · ${x.edges} edges`,{indent:15*K}));
+      rows.push(textRow("All roofs",`${fmtInt(st.area)} sf`,`${st.squares.toFixed(1)} squares · ${fmtInt(st.per)} lf perimeter`,{indent:15*K}));
+      const open=P.roofs.filter(r=>r.pts.length&&!(r.closed&&r.pts.length>=3));if(open.length)rows.push(noteRow(`${open.map(r=>r.name).join(", ")} ${open.length>1?"are":"is"} not closed and left out of the totals.`))}
+    const et=withGas?jobEdgeTotals():null;
     if(et&&Object.keys(ETYPES).some(k=>et.tot[k]>0)){rows.push(head("EDGES & FLASHING",true));
       for(const [k,e] of Object.entries(ETYPES)){const L=et.tot[k];if(!L)continue;let sub=k==="parapet"?`Coping ${fmtInt(L)} lf · base flashing ${fmtInt(L)} lf`:k==="metal"?"Edge metal / gravel stop":"Counterflashing / termination bar";
         const fl=et.flash(k);if(fl)sub+=` · approx. ${fmtInt(fl)} sf flashing (height + 6" lap, where height is set)`;
@@ -1682,14 +1769,14 @@ async function buildPDF(opt){
     if(gsd.length){rows.push(head("GAS LINES",true));let tl=0,tb=0;for(const g of gsd){const gi=gasInfo(g);tl+=gi.len;tb+=gi.blocks.length;rows.push(textRow(`${gasTag(g)}  Gas line ${g.size}`,`${fmtInt(gi.len)} lf`,`${gi.blocks.length} support blocks @ ${trim(g.spacing)}' · ${STATUS[g.status].label}`,{col:GOLDT}))}
       if(gsd.length>1)rows.push(textRow("Total gas line",`${fmtInt(tl)} lf`,`${tb} support blocks`,{col:GOLDT}))}
     const noted=items.filter(i=>!TYPES[i.type].survey&&i.note&&i.note.trim()).sort(sorter),gasNoted=gsd.filter(g=>g.note&&g.note.trim()),walkNoted=wsd.filter(g=>g.note&&g.note.trim());const jn=withJobNotes&&j.notes;
-    const edgeNoted=withGas&&o.closed?o.pts.map((_,i)=>i).filter(i=>(edgeOf(i).note||"").trim()):[];
+    const edgeNoted=withGas?RSc.flatMap(o=>o.pts.map((_,i)=>({o,i})).filter(({i})=>(edgeOf(i,o).note||"").trim())):[];
     if(noted.length||jn||gasNoted.length||walkNoted.length||edgeNoted.length){rows.push(head("NOTES",true));if(jn)rows.push(noteRow(j.notes));for(const it of noted){const t=TYPES[it.type];rows.push(noteRow(`${tagOf(it)} ${sizeLabel(it.type,it.w,it.h)} (${STATUS[it.status].label}): ${it.note.trim()}`))}
-      for(const g of walkNoted)rows.push(noteRow(`${runTag(g)} walkway: ${g.note.trim()}`));for(const i of edgeNoted)rows.push(noteRow(`Edge ${i+1} (${ETYPES[edgeOf(i).type]?ETYPES[edgeOf(i).type].label:"type not set"}, ${ftIn(edgeLen(i)*12)}): ${edgeOf(i).note.trim()}`));for(const g of gasNoted)rows.push(noteRow(`${gasTag(g)} ${g.size} gas (${STATUS[g.status].label}): ${g.note.trim()}`))}
+      for(const g of walkNoted)rows.push(noteRow(`${runTag(g)} walkway: ${g.note.trim()}`));for(const {o,i} of edgeNoted){const e=edgeOf(i,o);rows.push(noteRow(`${MULTI?o.name+", edge":"Edge"} ${i+1} (${ETYPES[e.type]?ETYPES[e.type].label:"type not set"}, ${ftIn(edgeLen(i,o)*12)}): ${e.note.trim()}`))}for(const g of gasNoted)rows.push(noteRow(`${gasTag(g)} ${g.size} gas (${STATUS[g.status].label}): ${g.note.trim()}`))}
     return rows};
   const secs=sectionGrid(opt.size,opt.sections||"none");
   const keyPlan=cur=>(x,y,w)=>{doc.setFont("helvetica","bold");doc.setFontSize(6.5*K);doc.setTextColor(...MUT);doc.text("KEY PLAN",x,y+6*K,{charSpace:.4});y+=10*K;
     const kh0=72*K,ks=Math.min(w/B.w,kh0/B.h),kw=B.w*ks,kh=B.h*ks,kx=x+(w-kw)/2,ky=y;const KX=v=>kx+(v-B.x)*ks,KY=v=>ky+(v-B.y)*ks;
-    if(o.pts.length>1){const d=[];for(let i=1;i<o.pts.length;i++)d.push([(o.pts[i].x-o.pts[i-1].x)*ks,(o.pts[i].y-o.pts[i-1].y)*ks]);doc.setDrawColor(...INK);doc.setLineWidth(.7);doc.setFillColor(244,246,248);doc.lines(d,KX(o.pts[0].x),KY(o.pts[0].y),[1,1],o.closed?"FD":"S",o.closed)}
+    for(const o of RS){const d=[];for(let i=1;i<o.pts.length;i++)d.push([(o.pts[i].x-o.pts[i-1].x)*ks,(o.pts[i].y-o.pts[i-1].y)*ks]);doc.setDrawColor(...INK);doc.setLineWidth(.7);doc.setFillColor(244,246,248);doc.lines(d,KX(o.pts[0].x),KY(o.pts[0].y),[1,1],o.closed?"FD":"S",o.closed)}
     for(const c of secs){const on=c===cur;doc.setDrawColor(...SECC);doc.setLineWidth(on?1.1:.5);if(on){doc.setFillColor(...SECC);GS(.22);doc.rect(KX(c.x),KY(c.y),c.w*ks,c.h*ks,"F");GS(1)}doc.rect(KX(c.x),KY(c.y),c.w*ks,c.h*ks,"S");
       doc.setFont("helvetica","bold");doc.setFontSize((on?8:6.5)*K);doc.setTextColor(...SECL);doc.text(c.letter,KX(c.x+c.w/2),KY(c.y+c.h/2)+2.5*K,{align:"center"})}
     return y+kh+10};
@@ -1701,7 +1788,7 @@ async function buildPDF(opt){
   const ovRows=legendRows(ITEMS,true,true);
   if(SF.size<4)ovRows.unshift(noteRow(`Showing only ${[...SF].map(k=>STATUS[k].label.toLowerCase()).join(", ")||"core cuts"} items${SF.size?"":""}. Other statuses are left off this set.`));
   if(secs.length)ovRows.unshift(noteRow(`Overview. Size labels are on the ${secs.length} section pages that follow (${secs.map(c=>c.letter).join(", ")}).`));
-  info(secs.length?"ROOF PLAN  ·  OVERVIEW":"ROOF PLAN  ·  PENETRATION & DRAINAGE LAYOUT",[["ROOF AREA",st?`${fmtInt(st.area)} sf`:"—"],["SQUARES",st?st.squares.toFixed(1):"—"],["PERIMETER",st?`${fmtInt(st.per)} lf`:"—"],["SCALE (PRINTED)",scaleTxt()]],ovRows,true,"legend & notes (continued)",secs.length?keyPlan(null):null);
+  info(secs.length?"ROOF PLAN  ·  OVERVIEW":"ROOF PLAN  ·  PENETRATION & DRAINAGE LAYOUT",[[MULTI&&st&&st.roofs.length>1?`ROOF AREA (${st.roofs.length} ROOFS)`:"ROOF AREA",st?`${fmtInt(st.area)} sf`:"—"],["SQUARES",st?st.squares.toFixed(1):"—"],["PERIMETER",st?`${fmtInt(st.per)} lf`:"—"],["SCALE (PRINTED)",scaleTxt()]],ovRows,true,"legend & notes (continued)",secs.length?keyPlan(null):null);
   // section pages
   for(const c of secs){doc.addPage(opt.size,orient);const ov=Math.max(c.w,c.h)*.04;const Bv={x:c.x-ov,y:c.y-ov,w:c.w+ov*2,h:c.h+ov*2};
     drawPlan(Bv,P.showLabels);
@@ -1715,7 +1802,7 @@ async function buildPDF(opt){
   /* ---------- sloped insulation page ---------- */
   const cts=closedTapers();
   if(opt.taper&&cts.length){doc.addPage(opt.size,orient);setView(B);frame();
-    if(o.pts.length>1){doc.setDrawColor(...INK);doc.setLineWidth(1.2*K);doc.setFillColor(250,251,252);poly(o.pts,o.closed?"FD":"S",o.closed);edgeDims(o.pts,o.closed,MUT,5.8*K,8,false)}
+    for(const o of RS){doc.setDrawColor(...INK);doc.setLineWidth(1.2*K);doc.setFillColor(250,251,252);poly(o.pts,o.closed?"FD":"S",o.closed);edgeDims(o.pts,o.closed,MUT,5.8*K,8,MULTI)}
     drawGas(true);
     for(const it of P.items){if(DRAIN.has(it.type))continue;const t=TYPES[it.type];doc.setDrawColor(170,178,186);doc.setLineWidth(.6);itemShape(it,"S",1.8*K);
       if(t.cat==="hvac"){doc.setFont("helvetica","normal");doc.setFontSize(4.8*K);doc.setTextColor(150,158,166);doc.text(t.code,X(it.x),Y(it.y)+1.6*K,{align:"center"})}}
@@ -1726,11 +1813,11 @@ async function buildPDF(opt){
     for(const {it,tag} of dl){doc.setFillColor(...BLU);doc.setDrawColor(...BLU);doc.setLineWidth(.9);GS(.35);itemShape(it,"F",2.8*K);GS(1);const ext=itemShape(it,"S",2.8*K);label(tag,X(it.x)+ext+2,Y(it.y),6*K,BLU)}
     north();scaleBar();
     const tot=ts.reduce((a,x)=>a+x.st.area,0);
-    const rf=o.closed&&o.pts.length>2?(()=>{const xs=o.pts.map(p=>p.x),ys=o.pts.map(p=>p.y);return {x:Math.min(...xs),y:Math.min(...ys),roof:true}})():{x:B.x,y:B.y,roof:false};
-    const segs=o.closed?o.pts.map((p,i)=>[p,o.pts[(i+1)%o.pts.length]]):[];
+    const rf=RSc.length?(()=>{const ap=RSc.flatMap(o=>o.pts),xs=ap.map(p=>p.x),ys=ap.map(p=>p.y);return {x:Math.min(...xs),y:Math.min(...ys),roof:true}})():{x:B.x,y:B.y,roof:false};
+    const segs=RSc.flatMap(o=>o.pts.map((p,i)=>[p,o.pts[(i+1)%o.pts.length]]));
     const tr=[head("SLOPED INSULATION AREAS")];
     for(const {t,tag,st:x} of ts)tr.push(textRow(`${tag}  ${t.name||"Sloped area"}${t.slope?`  ·  ${t.slope}"/ft`:""}`,`${fmtInt(x.area)} sf`,`${fmtInt(x.per)} lf perimeter  ·  edges ${x.edges.map(L=>ftIn(L*12)).join(", ")}`,{col:PK}));
-    tr.push(textRow("Total sloped insulation",`${fmtInt(tot)} sf`,st?`${(tot/st.area*100).toFixed(1)}% of the ${fmtInt(st.area)} sf roof`:"",{col:PK}));
+    tr.push(textRow("Total sloped insulation",`${fmtInt(tot)} sf`,st?`${(tot/st.area*100).toFixed(1)}% of the ${fmtInt(st.area)} sf ${MULTI&&st.roofs.length>1?"on all roofs":"roof"}`:"",{col:PK}));
     tr.push(head("DRAIN LOCATIONS",true));
     if(!dl.length)tr.push(noteRow("No drains or scuppers placed."));
     else{tr.push(noteRow(`Measured from the ${rf.roof?"roof's":"drawing's"} left and top edges as drawn; see the north arrow for orientation.`));
@@ -1775,13 +1862,13 @@ async function buildPDF(opt){
         doc.setFillColor(255,255,255);doc.rect(cx-tw/2-1.5,cy-5*K,tw+3,8*K,"F");doc.setTextColor(...INK);doc.text(t,cx,cy+2.6*K,{align:"center"})}
       for(let i=1;i<pts.length-1;i++){const ang=profAngle(pts,i),V=sp[i],{bx:ux,by:uy}=angleLabelPos(pts,i),t=`${trim(Math.round(ang*10)/10)}°`;doc.setFont("helvetica","bold");doc.setFontSize(7.5*K);const tw=doc.getTextWidth(t),cx=V.x+ux*17*K,cy=V.y+uy*17*K;
         doc.setFillColor(255,255,255);doc.rect(cx-tw/2-1.5,cy-4.5*K,tw+3,7.5*K,"F");doc.setTextColor(...ACC);doc.text(t,cx,cy+2.4*K,{align:"center"})}};
-    const miniPlan=(pr,bx,by,bw,bh)=>{if(!o.closed||o.pts.length<3)return;const xs=o.pts.map(p=>p.x),ys=o.pts.map(p=>p.y),x0=Math.min(...xs),y0=Math.min(...ys),w=Math.max(...xs)-x0,hh=Math.max(...ys)-y0,k=Math.min(bw/w,bh/hh),ox3=bx+(bw-w*k)/2,oy3=by+(bh-hh*k)/2;
-      doc.setFillColor(244,246,248);const d=[];for(let i=1;i<o.pts.length;i++)d.push([(o.pts[i].x-o.pts[i-1].x)*k,(o.pts[i].y-o.pts[i-1].y)*k]);doc.setDrawColor(190,198,205);doc.setLineWidth(.6);doc.lines(d,ox3+(o.pts[0].x-x0)*k,oy3+(o.pts[0].y-y0)*k,[1,1],"FD",true);
-      o.pts.forEach((a,i)=>{if(!(pr.edges||[]).includes(i))return;const b=o.pts[(i+1)%o.pts.length];doc.setDrawColor(...GRN);doc.setLineWidth(2.4*K);doc.line(ox3+(a.x-x0)*k,oy3+(a.y-y0)*k,ox3+(b.x-x0)*k,oy3+(b.y-y0)*k)})};
+    const miniPlan=(pr,bx,by,bw,bh)=>{if(!RSc.length)return;const ap=RSc.flatMap(o=>o.pts),xs=ap.map(p=>p.x),ys=ap.map(p=>p.y),x0=Math.min(...xs),y0=Math.min(...ys),w=Math.max(...xs)-x0||1,hh=Math.max(...ys)-y0||1,k=Math.min(bw/w,bh/hh),ox3=bx+(bw-w*k)/2,oy3=by+(bh-hh*k)/2;
+      for(const o of RSc){doc.setFillColor(244,246,248);const d=[];for(let i=1;i<o.pts.length;i++)d.push([(o.pts[i].x-o.pts[i-1].x)*k,(o.pts[i].y-o.pts[i-1].y)*k]);doc.setDrawColor(190,198,205);doc.setLineWidth(.6);doc.lines(d,ox3+(o.pts[0].x-x0)*k,oy3+(o.pts[0].y-y0)*k,[1,1],"FD",true)}
+      for(const o of RSc)o.pts.forEach((a,i)=>{if(!(pr.edges||[]).includes(eref(i,o)))return;const b=o.pts[(i+1)%o.pts.length];doc.setDrawColor(...GRN);doc.setLineWidth(2.4*K);doc.line(ox3+(a.x-x0)*k,oy3+(a.y-y0)*k,ox3+(b.x-x0)*k,oy3+(b.y-y0)*k)})};
     const card=(pr,x,y,w,h)=>{doc.setDrawColor(...LN);doc.setLineWidth(.6);doc.rect(x,y,w,h,"S");doc.setFont("helvetica","bold");doc.setFontSize(12*K);doc.setTextColor(...INK);doc.text(doc.splitTextToSize(pr.name||"Untitled profile",w-20)[0],x+10,y+16*K);
       doc.setFont("helvetica","normal");doc.setFontSize(7.5*K);doc.setTextColor(...MUT);doc.text(doc.splitTextToSize([pr.gauge,pr.material,pr.color].filter(v=>v&&String(v).trim()).join("  ·  ")||"Gauge, material and color not set",w-20)[0],x+10,y+27*K);
       const infoH=96*K,dh=h-34*K-infoH;drawProf(pr,x+6,y+34*K,w-12,dh);doc.setDrawColor(...LN);doc.line(x+10,y+h-infoH,x+w-10,y+h-infoH);
-      const lf=profLF(pr),rowsI=[["STRETCH-OUT",frac(profGirth(pr))],["BENDS",String(Math.max(0,pr.pts.length-2))],["LINKED LENGTH",lf?`${fmtInt(lf)} lf`:"No edges linked"],["10' PIECES",lf?String(Math.ceil(lf/10)):"—"],["EDGES",!(pr.edges||[]).length?"—":pr.edges.length===o.pts.length?`All ${o.pts.length} edges`:[...pr.edges].map(i=>i+1).sort((a,b)=>a-b).join(", ")]];
+      const lf=profLF(pr),rowsI=[["STRETCH-OUT",frac(profGirth(pr))],["BENDS",String(Math.max(0,pr.pts.length-2))],["LINKED LENGTH",lf?`${fmtInt(lf)} lf`:"No edges linked"],["10' PIECES",lf?String(Math.ceil(lf/10)):"—"],["EDGES",prRefs(pr).length?edgeListTxt(prRefs(pr)):"—"]];
       const planW=Math.min(w*.38,150*K),cw=(w-30-planW)/2;rowsI.forEach((r,i)=>{const cx=x+10+(i%2)*cw,cy=y+h-infoH+12*K+Math.floor(i/2)*26*K;doc.setFont("helvetica","normal");doc.setFontSize(5.8*K);doc.setTextColor(...MUT);doc.text(r[0],cx,cy,{charSpace:.3});doc.setFont("helvetica","bold");doc.setFontSize(9*K);doc.setTextColor(...(i===0?ACC:INK));doc.text(doc.splitTextToSize(r[1],i===4?cw*2-6:cw-6).slice(0,2),cx,cy+10*K)});
       miniPlan(pr,x+w-10-planW,y+h-infoH+8*K,planW,infoH-16*K)};
     for(let i=0;i<mps.length;i+=2){if(!first)doc.addPage(opt.size,orient);first=false;
@@ -1803,7 +1890,7 @@ async function composeLayers(layers){
   layers.forEach((l,i)=>{g.setTransform(l.a*k,l.b*k,-l.b*k,l.a*k,(l.tx-x0)*k,(l.ty-y0)*k);g.drawImage(imgs[i],0,0,l.w,l.h)});
   return {src:c.toDataURL("image/jpeg",.85),w:W,h:H,ox:x0,oy:y0,k}}
 async function applyLayers(){const r=await composeLayers(P.layers);const {ox,oy,k}=r;const f=pt=>{pt.x=(pt.x-ox)*k;pt.y=(pt.y-oy)*k};
-  P.items.forEach(f);P.outline.pts.forEach(f);P.layers.forEach(l=>{l.tx=(l.tx-ox)*k;l.ty=(l.ty-oy)*k;l.a*=k;l.b*=k});P.scale.ftPerPx/=k;
+  P.items.forEach(f);P.roofs.forEach(r=>r.pts.forEach(f));P.layers.forEach(l=>{l.tx=(l.tx-ox)*k;l.ty=(l.ty-oy)*k;l.a*=k;l.b*=k});P.scale.ftPerPx/=k;
   P.photo={src:r.src,w:r.w,h:r.h};P.canvas={w:r.w,h:r.h};const t=tab;openProject(P);tab=t;renderAll();await saveNow()}
 async function unstitchLast(){if(!P.layers||P.layers.length<2)return;let mi=0;P.layers.forEach((l,i)=>{if((l.added||0)>(P.layers[mi].added||0))mi=i});
   P.layers.splice(mi,1);try{await applyLayers();toast("Removed the last stitched photo.")}catch(e){toast(e.message)}}
