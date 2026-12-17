@@ -10,7 +10,7 @@ async function load() {
   const hook = `window.__RW={get P(){return P},set P(v){P=v},get view(){return view},get mode(){return mode},get tab(){return tab},set tab(v){tab=v},
     get selE(){return selE},set selE(v){selE=v},
     openProject,blankProject,sampleProject,initRoofs,jobStats,roofStats,edgeTotals,jobEdgeTotals,buildCSV,calcMaterials,startNewRoof,setActiveRoof,deleteRoof,
-    snap,commit,undo,redo,renderAll,renderPanel,setMode,setEdge,prRefs,edgeListTxt,eref,profLF,jobSteps,firstUntypedEdge,panelTakeoff,panelRoof,closedRoofs,multiRoof,buildPDF};\n/* ---------- boot ---------- */`;
+    snap,commit,undo,redo,renderAll,renderPanel,setMode,setEdge,prRefs,edgeListTxt,eref,profLF,jobSteps,firstUntypedEdge,panelTakeoff,panelRoof,closedRoofs,multiRoof,buildPDF,get ar(){return P.ar}};\n/* ---------- boot ---------- */`;
   assert.strictEqual(html.split("/* ---------- boot ---------- */").length, 2, "boot marker");
   html = html.replace("/* ---------- boot ---------- */", hook);
   const errors = [];
@@ -218,6 +218,41 @@ test("PDF builds with two roofs and lists each roof", async ({ w, RW }) => {
   await RW.buildPDF(opt);
   const one = texts.join("\n");
   assert.doesNotMatch(one, /ROOF AREAS/); assert.match(one, /ROOF AREA/);
+});
+
+test("edge step-through flows into the next roof; Next roof jumps to its first unset edge", async ({ w, RW }) => {
+  const p = RW.blankProject(null); RW.openProject(p);
+  p.roofs[0].pts = sq(0, 0, 160); p.roofs[0].closed = true;
+  RW.startNewRoof(); const b = RW.P.outline; b.pts = sq(400, 0, 160); b.closed = true;
+  RW.setEdge(0, { type: "metal" }); // Roof B edge 1 set
+  const a = RW.P.roofs[0];
+  RW.setActiveRoof(a.id); RW.selE = 3; RW.tab = "item"; RW.renderAll();
+  const body = () => w.document.getElementById("tabbody");
+  assert.match(body().textContent, /Roof A · Edge 4 of 4/);
+  assert.match(body().textContent, /On to Roof B/);
+  click(w, '[data-act="enav"][data-v="1"]');
+  assert.strictEqual(RW.ar, b.id); assert.strictEqual(RW.selE, 0);
+  assert.match(body().textContent, /Roof B · Edge 1 of 4/);
+  assert.match(body().textContent, /Back to Roof A/);
+  click(w, '[data-act="enav"][data-v="-1"]');
+  assert.strictEqual(RW.ar, a.id); assert.strictEqual(RW.selE, 3);
+  // Next roof from Roof A edge 2 goes to Roof B's first edge with no type (edge 2)
+  RW.selE = 1; RW.renderAll();
+  click(w, '[data-act="enextroof"]');
+  assert.strictEqual(RW.ar, b.id); assert.strictEqual(RW.selE, 1);
+  // last roof wraps back to the first
+  click(w, '[data-act="enextroof"]');
+  assert.strictEqual(RW.ar, a.id); assert.strictEqual(RW.selE, 0);
+});
+
+test("one-roof job: edge buttons work as before, no Next roof button", async ({ w, RW }) => {
+  const p = RW.blankProject(null); RW.openProject(p);
+  p.roofs[0].pts = sq(0, 0, 160); p.roofs[0].closed = true;
+  RW.selE = 3; RW.tab = "item"; RW.renderAll();
+  assert(!w.document.querySelector('[data-act="enextroof"]'));
+  assert.match(w.document.getElementById("tabbody").textContent, /Next edge/);
+  click(w, '[data-act="enav"][data-v="1"]');
+  assert.strictEqual(RW.selE, 0);
 });
 
 (async () => {

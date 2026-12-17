@@ -706,6 +706,14 @@ function startNewRoof(){const cur=P.outline;if(!cur.pts.length)return cur;const 
 function deleteRoof(id){const r=roofById(id);if(!r)return;(P.profiles||[]).forEach(pr=>{pr.edges=(pr.edges||[]).filter(e=>!String(e).startsWith(r.id+":"))});
   if(P.roofs.length<2){r.pts=[];r.closed=false;r.edges=[];return}
   const i=P.roofs.indexOf(r);P.roofs.splice(i,1);if(P.ar===id)P.ar=(P.roofs[Math.max(0,i-1)]||P.roofs[0]).id;selE=null}
+/* stepping through edges carries on from the last edge of one roof to the first edge of the next */
+function edgeStep(d){const rs=closedRoofs(),o=P.outline;if(!rs.length)return null;let ri=rs.indexOf(o);if(ri<0)return {r:rs[0],i:0};
+  const n=o.pts.length,cur=selE===null?(d>0?-1:0):selE,nx=cur+d;if(rs.length<2||(nx>=0&&nx<n))return {r:o,i:((nx%n)+n)%n};
+  const r=rs[((ri+(d>0?1:-1))%rs.length+rs.length)%rs.length];return {r,i:d>0?0:r.pts.length-1}}
+function nextRoofEdge(){const rs=closedRoofs(),ri=rs.indexOf(P.outline);if(rs.length<2)return null;const r=rs[(ri+1)%rs.length];
+  let i=r.pts.findIndex((_,k)=>!ETYPES[edgeOf(k,r).type]);return {r,i:i<0?0:i}}
+function goEdge(t){if(!t)return;if(t.r!==P.outline)setActiveRoof(t.r.id);clearSel();selE=t.i;tab="item";if(mode!=="select")setMode("select");renderAll()}
+
 /* edge links for edge metal profiles are "roofId:edgeIndex" */
 const eref=(i,r=P.outline)=>`${r.id}:${i}`;
 function prRefs(pr){return (pr.edges||[]).map(s=>{const [id,ii]=String(s).split(":"),r=roofById(id),i=+ii;return r&&r.closed&&i>=0&&i<r.pts.length?{r,i,s:String(s)}:null}).filter(Boolean)}
@@ -1013,9 +1021,10 @@ function panelEdge(){const o=P.outline,n=o.pts.length,i=selE,e=edgeOf(i),L=edgeL
   ${e.type==="parapet"||e.type==="wall"?`<div class="fld"><label for="e-ht">${e.type==="parapet"?"Parapet height above roof (in)":"Flashing height up the wall (in)"}</label><input id="e-ht" class="num" type="number" inputmode="decimal" min="0" step="1" value="${esc(e.ht||"")}" placeholder="e.g. 24" data-efield="ht"></div>`:""}
   <div class="fld"><label for="e-prof">Edge metal profile</label><select id="e-prof" data-eprof="1"><option value="">None</option>${(P.profiles||[]).map(pr=>`<option value="${pr.id}" ${(pr.edges||[]).includes(eref(i))?"selected":""}>${esc(pr.name||"Untitled profile")}</option>`).join("")}</select></div>
   <div class="fld"><label for="e-note">Note</label><input id="e-note" data-efield="note" value="${esc(e.note||"")}" placeholder="e.g. Coping loose at corner"></div>
-  <div class="wrapbtns"><button class="btn" data-act="enav" data-v="-1">‹ Previous edge</button><button class="btn primary" data-act="enav" data-v="1">Next edge ›</button><button class="btn ghost" data-act="deselect">Done</button></div>
+  ${(()=>{const nr=nextRoofEdge(),nx=edgeStep(1),pv=edgeStep(-1),hop=nx&&nx.r!==o,back=pv&&pv.r!==o;
+    return `<div class="wrapbtns"><button class="btn" data-act="enav" data-v="-1">‹ ${back?`Back to ${esc(pv.r.name)}`:"Previous edge"}</button><button class="btn primary" data-act="enav" data-v="1">${hop?`On to ${esc(nx.r.name)}`:"Next edge"} ›</button>${nr?`<button class="btn" data-act="enextroof">Next roof ›</button>`:""}<button class="btn ghost" data-act="deselect">Done</button></div>
   <div class="wrapbtns"><button class="btn sm" data-act="openmetal">Draw or edit edge metal</button></div>
-  <p class="hint">Tap any roof edge to jump to it. Next works its way around the roof in order.</p></div>`}
+  <p class="hint">Tap any roof edge to jump to it. ${nr?`Next works its way around ${esc(o.name)}, then carries on to ${esc(nr.r.name)}. Next roof jumps to the first edge there that isn't set yet.`:"Next works its way around the roof in order."}</p>`})()}</div>`}
 function panelWalk(){const g=selGas(),wi=walkInfo(g);
   return `<div class="card"><div class="title"><strong><span class="swatch" style="background:${WALKC};height:8px;width:8px;vertical-align:1px"></span>${runTag(g)} Walkway pads</strong></div>
   <div class="stats"><div><span>Run length</span><b>${fmtInt(wi.len)} lf</b></div><div><span>Pads</span><b>${wi.pads.length}</b></div></div>
@@ -1189,7 +1198,8 @@ $("#tabbody").addEventListener("click",async e=>{
     case "wdraw":setMode("walk");break;
     case "wpad":case "wgap":{const g=selGas();if(g){commit();g[a==="wpad"?"pad":"gap"]=+b.dataset.v;changed();renderPanel()}break}
     case "etype":if(selE!==null){commit();setEdge(selE,{type:b.dataset.v});changed();renderPanel()}break;
-    case "enav":{const n=P.outline.pts.length;if(!P.outline.closed||n<3)break;const d=+b.dataset.v;const cur=selE===null?(d>0?-1:0):selE;const nx=((cur+d)%n+n)%n;clearSel();selE=nx;tab="item";if(mode!=="select")setMode("select");renderAll();break}
+    case "enav":goEdge(edgeStep(+b.dataset.v));break;
+    case "enextroof":goEdge(nextRoofEdge());break;
     case "eall":{const n=P.outline.pts.length;commit();for(let i=0;i<n;i++)setEdge(i,{type:b.dataset.v});changed();renderPanel();toast(`All ${n} edges${multiRoof()?" on "+P.outline.name:""} marked ${ETYPES[b.dataset.v].label.toLowerCase()}. Tap any edge to change it.`);break}
     case "res":if(it){commit();it.res=b.dataset.v;changed();renderPanel()}break;
     case "addpic":if(it){picTarget=it.id;$("#fileItemPhoto").click()}break;
